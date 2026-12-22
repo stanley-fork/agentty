@@ -17,7 +17,7 @@ include(XibeTestRegistry)
 set(_XIBE_CONSOLIDATED
     error_class_test accounts_registry_test acp_agents_test acp_integration_test
     custom_host_key_prompt_test dispatch_route_test provider_keys_seal_test
-    strip_disk_e2e_test sandbox_caches_test run_claims_test wire_tool_ids_test
+    strip_disk_e2e_test sandbox_caches_test run_claims_test headless_aids_test wire_tool_ids_test
     model_label_test cache_anchor_test composer_edit_test paste_settings_test hooks_gate_test
     tool_result_image_test goal_test nested_instructions_test image_budget_test tool_prune_test sandbox_disposable_test
     image_dims_test

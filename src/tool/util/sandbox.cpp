@@ -1605,6 +1605,10 @@ namespace { std::atomic<bool> g_files_unbounded{false}; }
 void set_files_unbounded(bool on) noexcept { g_files_unbounded.store(on, std::memory_order_relaxed); }
 bool files_unbounded() noexcept { return g_files_unbounded.load(std::memory_order_relaxed); }
 
+namespace { std::atomic<bool> g_disposable_run{false}; }
+void set_disposable_run(bool on) noexcept { g_disposable_run.store(on, std::memory_order_relaxed); }
+bool disposable_run() noexcept { return g_disposable_run.load(std::memory_order_relaxed); }
+
 std::string disposable_host() {
     // A harness that knows better says so: 1 for a VM or box we can't
     // detect (Firecracker, a CI runner), 0 to keep the wall in a container.

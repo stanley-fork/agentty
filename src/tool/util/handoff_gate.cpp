@@ -415,7 +415,9 @@ std::vector<fs::path> mask_roots(const sandbox_cfg::Config& cfg, const std::stri
         out.push_back(as_written);
         if (!ec && !c.empty() && c != as_written) out.push_back(std::move(c));
     };
-    if (!home.empty())
+    // A disposable box's home is the task's ("put the key in ~/.ssh"); the
+    // user's own mask list still applies.
+    if (!home.empty() && !sandbox::disposable_run())
         for (const char* m : sandbox_cfg::kAlwaysMasked) add(home + m);
     for (const auto& raw : cfg.deny_paths) add(sandbox_cfg::resolve_user_path(raw, ws, home));
     return out;

@@ -25,8 +25,29 @@ All notable changes to xibe (called agentty up to 0.9.77). Versions follow [SemV
   headless, the way Harbor runs Claude Code and Codex. Each trial keeps the
   transcript and an ATIF trajectory with token totals. See
   `scripts/harbor/README.md`.
+- **`xibe run` works the way the top Terminal-Bench harnesses do.** Its
+  first message carries a probe of the machine (the cwd's files, which
+  common tools are installed and which are missing, CPUs, memory, disk, GPU),
+  so it doesn't spend its first turns on `ls` and `which python3`. It gets
+  a time check at half and three quarters of its `--timeout`. And the first
+  time it tries to finish after changing or running something, it gets the
+  task back with a checklist (requirements as written, verified by running,
+  holds beyond the example) and one more chance to fix what's missing.
+  `XIBE_RUN_PROBE=0` and `XIBE_RUN_REVIEW=0` turn the probe and review off.
 
 ### Fixed
+- **The loop guard no longer stops real debugging.** It counted a call by
+  its arguments over the whole run, so `pytest` failing four times across a
+  debug session, with edits between, ended the run as "same call failed
+  4x", and `process_poll` on a training job that was still printing was
+  told to "do something different". A streak is now the same call in a row,
+  and for calls that succeed, the same output too.
+- **In a container, `xibe run`'s file tools can reach the box's home.**
+  `~/.ssh`, `~/.aws` and the other credential dirs stayed masked for
+  `read`/`write`/`edit` with the sandbox off, while the shell wrote them
+  anyway; a task like "install this key for root" was refused. A detected
+  container (not just running as root) is the task's; your own mask list
+  still applies.
 - **`xibe run` no longer finishes work it never ran.** With the runtime a
   check needed missing, it wrote the code and stopped ("run the test where
   torch is installed"); it now installs what the check needs. It also uses

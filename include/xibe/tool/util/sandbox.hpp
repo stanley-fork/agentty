@@ -199,6 +199,12 @@ void reset_config_for_test() noexcept;
 void set_files_unbounded(bool on) noexcept;
 [[nodiscard]] bool files_unbounded() noexcept;
 
+// `xibe run` in a disposable host with the sandbox off: the box and the
+// home directory in it are the task's, so the credential-dir masks of the
+// file tools lift ("put the key in ~/.ssh"). Set once at startup.
+void set_disposable_run(bool on) noexcept;
+[[nodiscard]] bool disposable_run() noexcept;
+
 // True when sandbox is both requested AND a backend is available —
 // i.e. when wrap_shell_command will actually wrap. Used for status
 // banners and for skipping wrap on shorter paths (none yet, but the

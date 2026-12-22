@@ -17,6 +17,7 @@
 #include "xibe/tool/mcp_tools_backends.hpp"
 #include "xibe/tool/bg_jobs.hpp"   // background-job notices in the run loop
 #include "xibe/tool/unrun_work.hpp"   // "it works" on work nothing ran (#159)
+#include "xibe/tool/headless_aids.hpp"   // repeat guard, time checks, review, probe
 #include "xibe/tool/agent_jobs.hpp"   // background subagents, steering (#156)
 #include "xibe/runtime/app/wire_audit.hpp"
 #include "xibe/runtime/app/wire_view.hpp"   // a run that summarises itself
@@ -2944,6 +2945,18 @@ public:
             Message user;
             user.role = Role::User;
             user.text = sreq.prompt;
+            // A fresh `xibe run` starts knowing the machine: the cwd's
+            // entries, the tools on PATH and the ones missing, CPUs, memory,
+            // disk. Meta-Harness measured it saves the first 2-5 turns of
+            // `ls` / `which python3`; our runs spent them too, and one wrote
+            // code for a Python that was not installed. XIBE_RUN_PROBE=0 off.
+            const char* probe_env = std::getenv("XIBE_RUN_PROBE");
+            if (stats && stats->headless && ctx.depth == 0 && stats->history.empty()
+                && !(probe_env && probe_env[0] == '0')) {
+                std::error_code ec;
+                const auto cwd = std::filesystem::current_path(ec);
+                if (!ec) user.text += "\n\n" + tools::headless::environment_probe(cwd);
+            }
             thread.messages.push_back(std::move(user));
         }
 
@@ -3056,21 +3069,24 @@ public:
         child.search_scope.reset();
         child.cancel.push_back(run_reg.token());
         bool deadline_hit = false;
-        // Repeat-failure breaker (same rule as the parent's doom-loop
-        // breaker): the identical tool call failing 3× means the loop is
-        // stuck — stop burning turns and report what we have.
-        std::unordered_map<std::string, int> failed_calls;
-        // The mirror of failed_calls: a tool that keeps SUCCEEDING with
-        // byte-identical arguments is looping too, and that case had no cap
-        // at all. Measured against a local model behind a private gateway:
-        // 80 identical successful `read` calls before the turn budget ran
-        // out — on a 22GB resident that is minutes of GPU time spent
-        // re-deriving an answer it already had.
-        //
-        // Threshold is higher than the failure one: a repeat that WORKS is
-        // weaker evidence (re-reading a file after an edit is normal), but
-        // six in a row without a text answer is not a strategy.
-        std::unordered_map<std::string, int> repeated_ok_calls;
+        // Repeat breaker (same rule as the parent's doom-loop breaker): the
+        // identical call failing 3x IN A ROW means the loop is stuck, and so
+        // does one that keeps succeeding with the same output (measured: 80
+        // identical `read`s from a local model before the turn budget ran
+        // out). A streak is consecutive and, for successes, output-sensitive:
+        // it used to count per arguments over the whole run, so `pytest`
+        // failing four times across a debug session (edits between) stopped
+        // the run as "same call failed 4x", and process_poll on a long job
+        // was told to "do something different" while it was still printing.
+        tools::headless::RepeatGuard repeat;
+        // Headless runs (`xibe run`, top level): the time checks sent so
+        // far, and whether the review before finishing was sent.
+        const bool headless_top = stats && stats->headless && ctx.depth == 0;
+        int time_checks = 0;
+        bool review_gated = [] {
+            const char* e = std::getenv("XIBE_RUN_REVIEW");
+            return e && e[0] == '0';
+        }();
         bool doomed = false;
         // Why the loop guard stopped the run, for the report and the status:
         // a model re-running a call that already works is a model that is
@@ -3344,6 +3360,25 @@ public:
                     "say so plainly and state exactly what remains.";
                 thread.messages.push_back(std::move(nudge));
                 wrapup_nudged = true;
+            }
+
+            // Time checks for a headless run: at half and three quarters of
+            // its clock. Models plan as if time were free; the harnesses at
+            // the top of Terminal-Bench all warn them (LangChain measured
+            // it), and our own runs timed out mid-work with nothing landed.
+            if (headless_top && !wrapup_nudged && !thread.messages.empty()
+                && thread.messages.back().role != Role::User) {
+                const auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(
+                    std::chrono::steady_clock::now() - run_started);
+                if (auto note = tools::headless::time_check(
+                        elapsed,
+                        std::chrono::duration_cast<std::chrono::seconds>(max_wall_clock),
+                        time_checks)) {
+                    Message m;
+                    m.role = Role::User;
+                    m.text = std::move(*note);
+                    thread.messages.push_back(std::move(m));
+                }
             }
 
             // Background jobs this run started (process_start) that ended
@@ -3869,27 +3904,27 @@ public:
                         tc.status = ToolUse::Done{now, now, std::move(capped), std::move(res->images)};
                         settle_feed_line(log, tc, "\xe2\x9c\x93", feed_duration(t_ms));
                         settle_child(&children, tc, true, tc.output(), t_ms);
-                        // Identical SUCCEEDING call: nudge at 3 (the usual
-                        // shape is a finished task being re-verified), stop
-                        // at 6. The run then still writes its final report.
+                        // Identical SUCCEEDING call with the same output:
+                        // nudge at 3 (the usual shape is a finished task
+                        // being re-verified), stop at 6. The run then still
+                        // writes its final report.
                         std::string ok_key = tc.name.value + '\0'
                             + (tc.args.is_null() ? std::string{} : tc.args.dump());
-                        // Anything else in between breaks a failure streak.
-                        failed_calls.erase(ok_key);
                         spawn_failures = 0;
-                        const int ok_n = ++repeated_ok_calls[ok_key];
-                        if (ok_n == 3) {
+                        const auto seen = repeat.succeeded(
+                            ok_key, tools::headless::hash_text(tc.output()));
+                        if (seen == tools::headless::RepeatGuard::Verdict::Nudge) {
                             tc.status = ToolUse::Done{now, now, std::string{tc.output()}
                                 + "\n\n[xibe loop guard] You have made this exact call "
                                   "3 times and got the same result. If the task is done, "
                                   "stop calling tools and write your final answer now; "
                                   "otherwise do something different."};
                         }
-                        if (ok_n >= 6) {
+                        if (seen == tools::headless::RepeatGuard::Verdict::Stop) {
                             doomed = true;
                             doom_why = DoomWhy::Repeating;
                             log += "\n  \xe2\x9a\xa0 same call repeated 6\xc3\x97 "
-                                   "with identical args \xe2\x80\x94 stopping";
+                                   "with identical results \xe2\x80\x94 stopping";
                         }
                     } else {
                         const bool env = res.error().kind == ErrorKind::Spawn;
@@ -3910,19 +3945,18 @@ public:
                             }
                         } else {
                             spawn_failures = 0;
-                            const int n = ++failed_calls[key];
-                            if (n == 3)
+                            const auto seen = repeat.failed(key);
+                            if (seen == tools::headless::RepeatGuard::Verdict::Nudge)
                                 why += "\n\n[xibe loop guard] This exact call has now failed 3 "
                                        "times in a row. Do not repeat it: change the arguments, "
                                        "try a different approach, or if the task is already "
                                        "done, stop and write your final answer.";
-                            if (n >= 4) {
+                            if (seen == tools::headless::RepeatGuard::Verdict::Stop) {
                                 doomed = true;
                                 doom_why = DoomWhy::Failing;
                                 log += "\n  \xe2\x9a\xa0 same call failed 4\xc3\x97 \xe2\x80\x94 stopping";
                             }
                         }
-                        repeated_ok_calls.erase(key);
                         tc.status = ToolUse::Failed{now, now, why};
                         settle_feed_line(log, tc, "\xe2\x9c\x97", feed_reason(res.error().render()));
                         settle_child(&children, tc, false, res.error().render(), t_ms);
@@ -4031,6 +4065,37 @@ public:
                         Message note;
                         note.role = Role::User;
                         note.text = std::move(text);
+                        thread.messages.push_back(std::move(note));
+                        continue;
+                    }
+                }
+                // A headless run's first try at finishing gets the task back
+                // with a checklist, once. The common failure in our traces and
+                // in every published Terminal-Bench harness write-up is the
+                // same: it wrote a solution, reread it, judged it fine and
+                // stopped. Terminus-KIRA and LangChain both gate completion
+                // like this. Only for a run that changed or ran something and
+                // still has the turns and minutes to act on it.
+                if (headless_top && !review_gated && !wrapup_nudged && turns < max_turns
+                    && std::chrono::steady_clock::now() + std::chrono::minutes(3) < run_deadline
+                    && !ctx.cancelled() && !run_reg.cancelled()) {
+                    const bool acted = [&] {
+                        for (const auto& msg : thread.messages)
+                            for (const auto& tc : msg.tool_calls) {
+                                if (!tc.is_terminal()) continue;
+                                const auto def = tools::find(tc.name.value);
+                                tools::EffectSet eff = def ? def->effects : tools::EffectSet{};
+                                if (const auto* sp = tools::spec::lookup(tc.name.value)) eff = sp->effects;
+                                if (eff.has(tools::Effect::Exec) || eff.has(tools::Effect::WriteFs))
+                                    return true;
+                            }
+                        return false;
+                    }();
+                    if (acted) {
+                        review_gated = true;
+                        Message note;
+                        note.role = Role::User;
+                        note.text = tools::headless::completion_review(sreq.prompt);
                         thread.messages.push_back(std::move(note));
                         continue;
                     }

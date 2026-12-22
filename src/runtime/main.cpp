@@ -1694,6 +1694,11 @@ int run_main(int argc, char** argv, const maya::unlocked& cap) {
             // machine, as the shell does ("edit /etc/nginx/...").
             if (!disposable.empty() && args.subcommand == "run" && args.cli_workspace.empty())
                 tools::util::sandbox::set_files_unbounded(true);
+            // A detected box (not just "running as root"): its home and
+            // loopback are the task's, so the file tools and web_fetch stop
+            // guarding them like a developer's.
+            if (!disposable.empty() && disposable != "root" && args.subcommand == "run")
+                tools::util::sandbox::set_disposable_run(true);
             // An explicit off needs no note of where it came from.
             if (args.cli_sandbox == "off") disposable.clear();
         }

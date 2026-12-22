@@ -1,0 +1,62 @@
+#pragma once
+// headless_aids — what the `xibe run` loop adds around the model when no one
+// is watching: the repeat guard, time checks, the review before it stops,
+// and a probe of the machine for its first message. The decisions are pure
+// (tested in tests/headless_aids_test.cpp); the loop in
+// mcp_tools_backends.cpp applies them.
+//
+// Why these exist: the harnesses at the top of Terminal-Bench 2 (Terminus-
+// KIRA, Meta-Harness, LangChain's deepagents) each report the same few wins
+// over the bare loop: a checklist before completion, time-budget warnings,
+// and a snapshot of the environment up front. Our own traces showed the
+// fourth: the repeat guard counted a `pytest` run four times across a debug
+// session (with edits between) as a loop, and stopped the run.
+
+#include <chrono>
+#include <cstdint>
+#include <filesystem>
+#include <optional>
+#include <string>
+#include <string_view>
+
+namespace xibe::tools::headless {
+
+// The run of IDENTICAL consecutive calls. A call with other arguments (an
+// edit between two test runs) ends the streak; a success only extends it
+// when its output is the same as last time (process_poll on a job that is
+// still printing is waiting, not looping).
+class RepeatGuard {
+public:
+    enum class Verdict { None, Nudge, Stop };
+    // Nudge on the 3rd identical success, stop on the 6th.
+    Verdict succeeded(std::string_view key, std::uint64_t output_hash);
+    // Nudge on the 3rd identical failure in a row, stop on the 4th.
+    Verdict failed(std::string_view key);
+
+private:
+    std::string   key_;
+    std::uint64_t out_ = 0;
+    bool          ok_ = false;
+    int           n_ = 0;
+};
+
+// FNV-1a, for RepeatGuard's output_hash.
+[[nodiscard]] std::uint64_t hash_text(std::string_view s) noexcept;
+
+// The time check due now, if any: once at half the wall clock and once at
+// three quarters, for runs of at least 4 minutes (shorter ones only get the
+// loop's two-minute wrap-up). `fired` counts the checks already sent and is
+// advanced when one is returned.
+[[nodiscard]] std::optional<std::string> time_check(std::chrono::seconds elapsed,
+                                                    std::chrono::seconds wall, int& fired);
+
+// The note sent once when a headless run first tries to finish: the task
+// again and the checklist to hold the work against.
+[[nodiscard]] std::string completion_review(std::string_view task);
+
+// Facts about the machine the run is on, read without spawning anything:
+// the working directory's entries, which common tools are on PATH (and
+// which are not), CPUs, memory, free disk, GPU devices, user.
+[[nodiscard]] std::string environment_probe(const std::filesystem::path& cwd);
+
+}  // namespace xibe::tools::headless

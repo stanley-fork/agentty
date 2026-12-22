@@ -154,6 +154,7 @@ set(XIBE_MCP_SOURCES
     src/mcp/oauth.cpp
     src/tool/mcp_tools_bridge.cpp
     src/tool/unrun_work.cpp
+    src/tool/headless_aids.cpp
     src/tool/mcp_tools_backends.cpp
 )
 
