@@ -273,6 +273,38 @@ class Xibe(BaseInstalledAgent):
                 env["CLAUDE_CODE_OAUTH_TOKEN"] = tok
         return xibe_id, env
 
+    def _agent_timeout_sec(self) -> float | None:
+        """The trial's agent timeout, resolved like Harbor's Trial does.
+
+        Harbor only hands it to the oracle agent, but the trial writes its
+        config.json next to our logs_dir before the agent runs.
+        """
+        import tomllib
+
+        try:
+            cfg = json.loads((Path(self.logs_dir).parent / "config.json").read_text())
+            agent = cfg.get("agent") or {}
+            base = agent.get("override_timeout_sec")
+            if base is None:
+                task = Path(cfg["task"]["path"]) / "task.toml"
+                base = (tomllib.loads(task.read_text()).get("agent") or {}).get("timeout_sec")
+            if base is None:
+                return None
+            base = min(float(base), float(agent.get("max_timeout_sec") or "inf"))
+            mult = cfg.get("agent_timeout_multiplier")
+            if mult is None:
+                mult = cfg.get("timeout_multiplier", 1.0)
+            return base * float(mult)
+        except (OSError, KeyError, TypeError, ValueError, tomllib.TOMLDecodeError):
+            return None
+
+    def _run_timeout(self) -> str:
+        """--timeout for xibe: the agent timeout less a margin to finish in."""
+        sec = self._agent_timeout_sec()
+        if sec is None:
+            return "24h"
+        return f"{max(60, int(sec - max(30.0, sec * 0.05)))}s"
+
     def build_command(self, provider: str, model_id: str) -> str:
         logs = self.environment_logs_dir
         flags = [
@@ -283,8 +315,9 @@ class Xibe(BaseInstalledAgent):
             "--workspace", "/",
             "--output-format", "stream-json",
             "--events", "jsonl",
-            # Harbor enforces the task's own agent timeout.
-            "--timeout", "24h",
+            # The task's real deadline, so the budget line in xibe's prompt
+            # matches it and xibe stops itself (exit 124) before Harbor's kill.
+            "--timeout", self._run_timeout(),
         ]
         extra = self.build_cli_flags()
         if self.options.disable_web_search:

@@ -27,6 +27,16 @@ All notable changes to xibe (called agentty up to 0.9.77). Versions follow [SemV
   `scripts/harbor/README.md`.
 
 ### Fixed
+- **`xibe run` no longer finishes work it never ran.** With the runtime a
+  check needed missing, it wrote the code and stopped ("run the test where
+  torch is installed"); it now installs what the check needs. It also uses
+  the tool or library the task names instead of a look-alike, copies files
+  it is asked to recover before opening them (SQLite deleted a WAL it was
+  meant to decode), and rereads the task's requirements before it stops.
+- **On Terminal-Bench, xibe knows its real deadline.** The Harbor agent ran
+  `xibe run --timeout 24h`, so the prompt promised 24 hours and the
+  two-minute wrap-up never came before Harbor killed the run; it now passes
+  the task's agent timeout less a margin.
 - **`xibe run` and `xibe acp` take Anthropic credentials from the env.**
   With only `CLAUDE_CODE_OAUTH_TOKEN` or `ANTHROPIC_API_KEY` set (a
   container, CI), every request failed "not authenticated" even though

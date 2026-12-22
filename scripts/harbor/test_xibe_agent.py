@@ -222,6 +222,26 @@ def test_provider_mapping() -> None:
     check(a.parse_version("xibe 0.9.83\nlog: /root/.xibe/logs/xibe.log\n") == "0.9.83",
           "version: taken from the 'xibe X' line, not the log path")
 
+    # --timeout follows the trial's agent timeout, read from config.json.
+    trial = Path(tempfile.mkdtemp())
+    task = trial / "task"
+    task.mkdir()
+    (task / "task.toml").write_text("[agent]\ntimeout_sec = 900.0\n")
+    (trial / "agent").mkdir()
+    cfg = {"task": {"path": str(task)}, "timeout_multiplier": 1.0,
+           "agent_timeout_multiplier": None, "agent": {"override_timeout_sec": None}}
+    (trial / "config.json").write_text(json.dumps(cfg))
+    a = xibe_agent.Xibe(logs_dir=trial / "agent", model_name="anthropic/x")
+    check(a._run_timeout() == "855s", f"timeout: 900 s task -> 855s ({a._run_timeout()})")
+    cfg["agent_timeout_multiplier"] = 2.0
+    (trial / "config.json").write_text(json.dumps(cfg))
+    check(a._run_timeout() == "1710s", "timeout: agent multiplier applies")
+    cfg["agent"] = {"override_timeout_sec": 100, "max_timeout_sec": 60}
+    (trial / "config.json").write_text(json.dumps(cfg))
+    check(a._run_timeout() == "90s", "timeout: override, then max, then multiplier")
+    (trial / "config.json").unlink()
+    check(a._run_timeout() == "24h", "timeout: no trial config -> 24h")
+
 
 def main() -> int:
     arg = sys.argv[1] if len(sys.argv) > 1 else str(ROOT / "build/xibe")
