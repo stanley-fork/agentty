@@ -602,6 +602,7 @@ class GuardedToolState final : public mt::StateAccess {
             s.read_roots     = std::move(roots);
             s.write_roots    = std::move(grants.write);
             s.deny_roots     = std::move(grants.deny);
+            s.disposable_host = util::sandbox::disposable_run();
             s.private_names.clear();
             if (!off)
                 for (const char* n : sandbox_cfg::kAlwaysMaskedNames)

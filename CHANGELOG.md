@@ -40,6 +40,12 @@ All notable changes to xibe (called agentty up to 0.9.77). Versions follow [SemV
   these off.
 
 ### Fixed
+- **`xibe run` in a container no longer refuses installer pipes.** The
+  shell guard refused `curl ... | sh` (how uv, rustup and nvm install) and
+  force pushes even in a throwaway box the run owns, costing turns on a
+  workaround. In a detected container those two rules stand down; wiping
+  `/`, home or the working directory, disk writes, fork bombs and
+  interactive programs are still refused.
 - **The loop guard no longer stops real debugging.** It counted a call by
   its arguments over the whole run, so `pytest` failing four times across a
   debug session, with edits between, ended the run as "same call failed
