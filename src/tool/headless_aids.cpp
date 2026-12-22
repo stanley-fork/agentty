@@ -5,6 +5,7 @@
 #include <maya/core/target.hpp>   // MAYA_OS_WINDOWS
 
 #include <algorithm>
+#include <cctype>
 #include <cstdlib>
 #include <fstream>
 #include <sstream>
@@ -90,12 +91,50 @@ std::string completion_review(std::string_view task) {
            "- It holds beyond the example: other inputs, sizes and values the task allows; "
            "nothing hard-coded to the one sample you saw.\n"
            "- The machine is in the state the task asks for: services it needs are running, "
-           "files it names exist, and nothing you changed outside the task's scope is left "
-           "broken.\n"
+           "files it names exist, input files it gave you are as they were unless it asked you "
+           "to change them (graders often rerun your solution on them), and nothing you changed "
+           "outside the task's scope is left broken.\n"
            "If anything is missing or unverified, fix it now. If all of it holds, write your "
            "final message again in full (what you changed, how you verified it), with no tool "
            "calls.";
     return out;
+}
+
+bool says_unfinished(std::string_view answer) {
+    std::string s;
+    s.reserve(answer.size());
+    for (char c : answer) s += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    // Curly apostrophes read as straight ones.
+    for (std::size_t p; (p = s.find("\xe2\x80\x99")) != std::string::npos;) s.replace(p, 3, "'");
+    static constexpr std::string_view kPhrases[] = {
+        "task is not complete", "task is not finished", "task is not done",
+        "task is incomplete", "is not complete.", "not completed the task",
+        "did not complete the task", "didn't complete the task", "could not complete",
+        "couldn't complete", "unable to complete", "was not able to complete",
+        "wasn't able to complete", "did not finish", "didn't finish", "not solved",
+        "remains unsolved", "i gave up", "giving up", "did not recover", "didn't recover",
+        "could not recover", "couldn't recover",
+        "required output is missing", "is still missing", "was not written",
+        "were not written", "the task is not finished", "not yet complete",
+    };
+    for (auto p : kPhrases)
+        if (s.find(p) != std::string::npos) return true;
+    return false;
+}
+
+bool worth_persisting(std::chrono::seconds left, std::chrono::seconds wall) {
+    return left >= std::chrono::minutes(5) && left * 4 >= wall;
+}
+
+std::string persist_note(std::chrono::seconds left, std::chrono::seconds wall) {
+    return "[xibe] Your message says the task is not done, and about "
+         + std::to_string(left.count() / 60) + " of " + std::to_string(wall.count() / 60)
+         + " minutes are left. Don't stop while time remains: an unfinished result scores the "
+           "same as no attempt. Step back: list what you tried and why each failed, then take a "
+           "different approach (another algorithm, tool or decomposition; reread the files you "
+           "were given for hints; use what is known about this kind of problem). A long job is "
+           "fine if it fits in the time left. Only if no approach can fit, write your final "
+           "message. If the task is in fact complete, write your final message again.";
 }
 
 namespace {

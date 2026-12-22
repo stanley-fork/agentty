@@ -93,6 +93,26 @@ TEST_CASE("completion review: carries the task and the checklist") {
     CHECK(note.find("by running it") != std::string::npos);
 }
 
+TEST_CASE("give-up detection: the real give-ups are caught, finished reports are not") {
+    CHECK(hl::says_unfinished("The task is not complete. I did not recover the key, and "
+                              "`/app/plaintexts.txt` does not exist."));
+    CHECK(hl::says_unfinished("I didn\xe2\x80\x99t finish the migration."));
+    CHECK(hl::says_unfinished("The required output is missing."));
+    CHECK_FALSE(hl::says_unfinished("The model is saved at /app/model.bin and scores 0.64."));
+    CHECK_FALSE(hl::says_unfinished("Fixed the parser; all 12 tests pass. I did not modify the "
+                                    "tests."));
+}
+
+TEST_CASE("give-up gate: only with 5 minutes and a quarter of the clock left") {
+    CHECK(hl::worth_persisting(23min, 30min));
+    CHECK(hl::worth_persisting(8min, 30min));
+    CHECK_FALSE(hl::worth_persisting(7min, 30min));     // under a quarter
+    CHECK_FALSE(hl::worth_persisting(4min, 10min));     // under 5 minutes
+    const auto note = hl::persist_note(23min, 30min);
+    CHECK(note.find("about 23 of 30 minutes") != std::string::npos);
+    CHECK(note.find("different approach") != std::string::npos);
+}
+
 TEST_CASE("environment probe: lists the cwd, tools and machine without spawning") {
     namespace fs = std::filesystem;
     const fs::path dir = fs::temp_directory_path() / "xibe_probe_test";

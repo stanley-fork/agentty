@@ -32,8 +32,12 @@ All notable changes to xibe (called agentty up to 0.9.77). Versions follow [SemV
   a time check at half and three quarters of its `--timeout`. And the first
   time it tries to finish after changing or running something, it gets the
   task back with a checklist (requirements as written, verified by running,
-  holds beyond the example) and one more chance to fix what's missing.
-  `XIBE_RUN_PROBE=0` and `XIBE_RUN_REVIEW=0` turn the probe and review off.
+  holds beyond the example, inputs left as they were) and one more chance to
+  fix what's missing. A run that says it gave up ("the task is not
+  complete") with at least 5 minutes and a quarter of its clock left is
+  sent back to try a different approach, up to three times.
+  `XIBE_RUN_PROBE=0`, `XIBE_RUN_REVIEW=0` and `XIBE_RUN_PERSIST=0` turn
+  these off.
 
 ### Fixed
 - **The loop guard no longer stops real debugging.** It counted a call by

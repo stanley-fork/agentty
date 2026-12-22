@@ -54,6 +54,18 @@ private:
 // again and the checklist to hold the work against.
 [[nodiscard]] std::string completion_review(std::string_view task);
 
+// Does a final message say the task is not done ("The task is not
+// complete. I did not recover the key")? Our runs gave up like that with
+// three quarters of their time left; the loop sends them back to work.
+[[nodiscard]] bool says_unfinished(std::string_view answer);
+
+// The note for a run that gave up with `left` of `wall` still to go.
+[[nodiscard]] std::string persist_note(std::chrono::seconds left, std::chrono::seconds wall);
+
+// Whether that much time is still worth sending it back for: at least 5
+// minutes and a quarter of the clock.
+[[nodiscard]] bool worth_persisting(std::chrono::seconds left, std::chrono::seconds wall);
+
 // Facts about the machine the run is on, read without spawning anything:
 // the working directory's entries, which common tools are on PATH (and
 // which are not), CPUs, memory, free disk, GPU devices, user.
