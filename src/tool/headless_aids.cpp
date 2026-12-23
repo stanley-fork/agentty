@@ -92,8 +92,9 @@ std::string completion_review(std::string_view task) {
            "nothing hard-coded to the one sample you saw.\n"
            "- The machine is in the state the task asks for: services it needs are running, "
            "files it names exist, input files it gave you are as they were unless it asked you "
-           "to change them (graders often rerun your solution on them), and nothing you changed "
-           "outside the task's scope is left broken.\n"
+           "to change them (graders often rerun your solution on them), scratch files, binaries "
+           "and build output you made in the task's directories are gone unless it asked for "
+           "them, and nothing you changed outside the task's scope is left broken.\n"
            "If anything is missing or unverified, fix it now. If all of it holds, write your "
            "final message again in full (what you changed, how you verified it), with no tool "
            "calls.";

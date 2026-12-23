@@ -91,6 +91,7 @@ TEST_CASE("completion review: carries the task and the checklist") {
     CHECK(note.find("<task>\nWrite the answer to /app/out.txt\n</task>") != std::string::npos);
     CHECK(note.find("exact paths") != std::string::npos);
     CHECK(note.find("by running it") != std::string::npos);
+    CHECK(note.find("build output you made in the task's directories") != std::string::npos);
 }
 
 TEST_CASE("give-up detection: the real give-ups are caught, finished reports are not") {
