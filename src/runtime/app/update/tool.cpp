@@ -1127,53 +1127,75 @@ Cmd tool_update(Model& m, msg::ToolMsg tm) {
             const auto& mode = m.d.persisted.background_notify;
             AGT_LOG(Tool, Info, "bg_job.done", "id={} idle={} agent={}", b.id,
                     m.s.is_idle(), b.agent);
+            if (!b.agent && mode == "off") return Cmd::none();
+            const bool user_stop = tools::bg_jobs::is_user_stop(b.notice);
+            // Who, in the user's words: the agent's type, the command's name.
+            const auto who = [&]() -> std::string {
+                if (const auto* a = ui::panel::agents::find(m.d.agents, b.id))
+                    return a->agent_type;
+                if (const auto* j = ui::panel::agents::find_job(m.d.jobs, b.id))
+                    return ui::panel::agents::short_name(*j, 32);
+                return b.id;
+            };
+            // Started in another thread: it waits for that thread, and the
+            // user hears where it went.
+            if (!b.conversation.empty() && b.conversation != m.d.current.id.value) {
+                std::string where = "another thread";
+                for (const auto& t : m.d.threads)
+                    if (t.id.value == b.conversation && !t.title.empty()) {
+                        where = "\u201c" + t.title + "\u201d";
+                        break;
+                    }
+                const std::string name = who();
+                m.d.parked_agent_reports[b.conversation].push_back(std::move(b.notice));
+                // The user stopped it: they know, only the thread doesn't.
+                if (user_stop) return set_status_toast(m, "Stopped " + name, std::chrono::seconds{3});
+                return set_status_toast(m, std::string{ui::mark::diamond} + " " + name
+                    + " finished \xc2\xb7 its report is waiting in " + where,
+                    std::chrono::seconds{6});
+            }
             // A subagent's report is the work the model asked for, not a
             // process exit: "off" silences exits, but a report still lands
             // in the thread (without starting a turn).
             if (b.agent) {
-                // Started in another thread: it waits for that thread, and
-                // the user hears where it went.
-                if (!b.conversation.empty() && b.conversation != m.d.current.id.value) {
-                    std::string where = "another thread";
-                    for (const auto& t : m.d.threads)
-                        if (t.id.value == b.conversation && !t.title.empty()) {
-                            where = "\u201c" + t.title + "\u201d";
-                            break;
-                        }
-                    std::string who = b.id;
-                    if (const auto* a = ui::panel::agents::find(m.d.agents, b.id))
-                        who = a->agent_type;
-                    m.d.parked_agent_reports[b.conversation].push_back(std::move(b.notice));
-                    return set_status_toast(m, std::string{ui::mark::diamond} + " " + who
-                        + " finished \xc2\xb7 its report is waiting in " + where,
-                        std::chrono::seconds{6});
-                }
                 if (!m.s.is_idle()) {
                     m.d.pending_agent_reports.push_back(std::move(b.notice));
                     return Cmd::none();
                 }
                 return deliver_bg_notices_idle(m, {std::move(b.notice)});
             }
-            if (mode == "off") return Cmd::none();
             // A turn is in flight: never interrupt it. The notice rides the
             // next tool result, or goes out when the turn ends.
             if (!m.s.is_idle()) {
+                // The model hears later; the user can hear now.
+                const std::string name = who();
                 m.d.pending_bg_notices.push_back(std::move(b.notice));
-                return Cmd::none();
+                if (user_stop) return set_status_toast(m, "Stopped " + name, std::chrono::seconds{3});
+                if (b.code.value_or(0) != 0)
+                    return set_status_toast(m, std::string{ui::mark::fail} + " " + name + " exited "
+                        + std::to_string(*b.code) + " \xc2\xb7 ctrl+d shows its output",
+                        std::chrono::seconds{8});
+                return set_status_toast(m, std::string{ui::mark::ok} + " " + name + " finished",
+                                        std::chrono::seconds{5});
             }
-            return deliver_bg_notices_idle(m, {std::move(b.notice)});
+            Cmd said = Cmd::none();
+            if (user_stop)
+                said = set_status_toast(m, "Stopped " + who(), std::chrono::seconds{3});
+            Cmd posted = deliver_bg_notices_idle(m, {std::move(b.notice)});
+            return Cmd::batch(std::move(posted), std::move(said));
         },
     }, tm);
 }
 
 Cmd deliver_bg_notices_idle(Model& m, std::vector<std::string> notices) {
     if (notices.empty()) return Cmd::none();
+    const bool only_user_stops = std::ranges::all_of(notices, tools::bg_jobs::is_user_stop);
     std::string text;
     for (auto& n : notices) {
         if (!text.empty()) text += "\n\n";
         text += n;
     }
-    if (m.d.persisted.background_notify == "turn") {
+    if (!only_user_stops && m.d.persisted.background_notify == "turn") {
         // Send it as the user would, keeping whatever they were typing.
         auto draft_text  = std::move(m.ui.composer.text);
         auto draft_atts  = std::move(m.ui.composer.attachments);

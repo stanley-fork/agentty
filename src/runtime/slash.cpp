@@ -45,6 +45,7 @@ const std::vector<Entry>& builtin_actions() {
         action("background", "Move the running command or subagent to the background", Action::Background),
         action("goal",     "Keep working until an objective is met", Action::Goal,
                "<objective> | pause | resume | clear"),
+        action("loop",     "Send a message again after every turn, until you press esc", Action::Loop, "<message>"),
         action("quit",     "Quit xibe",                          Action::Quit),
     };
     return v;

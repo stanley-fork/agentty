@@ -33,6 +33,7 @@ enum class Action : std::uint8_t {
     Login,
     Background, // stop waiting on the running shell / subagent (#167)
     Goal,       // keep working until an objective is met (update/goal.cpp)
+    Loop,       // re-send one message after every turn (ComposerToggleLoop)
     Quit,
 };
 

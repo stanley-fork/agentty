@@ -4150,7 +4150,7 @@ Sub background_jobs_sub() {
             while (!stop.stop_requested()) {
                 for (auto& d : tools::bg_jobs::wait_take(cap, stop, /*reader=*/""))
                     out.send(Msg{BackgroundJobDone{d.id, tools::bg_jobs::format_notice(d),
-                                                   !d.notice.empty(), d.conversation}});
+                                                   !d.notice.empty(), d.conversation, d.code}});
             }
             tools::agent_jobs::set_host_delivers(cap, false);
         });
@@ -4174,6 +4174,48 @@ Sub agents_sub() {
                 out.send(Msg{AgentsChanged{tools::agent_jobs::list(cap)}});
             }
         });
+}
+
+Sub jobs_list_sub() {
+    return Sub::stream("jobs/watch",
+        [](const maya::unlocked& cap, maya::Sink<Msg> out, std::stop_token stop) {
+            std::uint64_t seen = 0;
+            while (!stop.stop_requested()) {
+                const auto rev = tools::bg_jobs::wait_jobs_past(cap, seen,
+                                                                std::chrono::milliseconds{500});
+                if (rev == seen) continue;
+                seen = rev;
+                out.send(Msg{JobsChanged{tools::bg_jobs::jobs(cap)}});
+            }
+        });
+}
+
+Sub job_logs_sub(std::map<std::string, std::string> files) {
+    std::string key = "jobs/logs";
+    for (const auto& [id, _] : files) key += "/" + id;
+    return io_stream(std::move(key),
+        [](Io io, const maya::unlocked& cap, maya::Sink<Msg> out, std::stop_token stop,
+           std::map<std::string, std::string> files) {
+            constexpr std::size_t kLines = 40;   // the expanded view's most
+            std::map<std::string, std::vector<std::string>> sent;
+            while (!stop.stop_requested()) {
+                std::map<std::string, std::vector<std::string>> now;
+                for (const auto& [id, path] : files)
+                    now[id] = tools::bg_jobs::log_tail(io, path, kLines);
+                if (now != sent) {
+                    sent = now;
+                    out.send(Msg{JobLogs{std::move(now)}});
+                }
+                if (maya::delay_for(cap, stop, std::chrono::milliseconds{250})) break;
+            }
+        }, std::move(files));
+}
+
+Cmd job_stop(std::string id) {
+    return Cmd::task([](const maya::unlocked& cap, maya::Sink<Msg>, std::stop_token,
+                        std::string id) {
+        (void)tools::bg_jobs::stop_by_user(cap, id);
+    }, std::move(id));
 }
 
 Sub agent_view_sub(std::string id) {

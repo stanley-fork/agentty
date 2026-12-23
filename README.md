@@ -197,7 +197,7 @@ Full reference: [Providers & Models](https://xibe.ai/docs/providers/).
 | `Esc` | Cancel / reject | `^J` | Thread list |
 | `S-Tab` | Cycle permission profile | `^P` | Provider picker |
 | `Alt+Enter` | Newline | `^/` | Model picker |
-| `^B` | Loop: resend until off | `^N` | New thread |
+| `^B` | Move running work to the background | `^N` | New thread |
 | `^G` | Run a code block | `^S` | Smart Mode |
 | `^R` | Review changes | `^T` | Plan / todo |
 | `^O` | Tool outputs | `^U` | Read thinking (empty composer) |

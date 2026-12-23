@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "xibe/tool/agent_jobs.hpp"
+#include "xibe/tool/bg_jobs.hpp"
 
 namespace xibe::ui::panel::agents {
 
@@ -85,6 +86,93 @@ using State = tools::agent_jobs::State;
     const auto rows = ordered(all);
     for (const auto* a : rows)
         if (a->state == State::Running && a->background) return a->id;
+    return rows.empty() ? std::string{} : rows.front()->id;
+}
+
+// ── Background commands, listed under the agents ───────────────────────
+using Job = tools::bg_jobs::Job;
+
+[[nodiscard]] inline const Job* find_job(const std::vector<Job>& all, std::string_view id) {
+    for (const auto& j : all)
+        if (j.id == id) return &j;
+    return nullptr;
+}
+
+// The same order as the agents: running oldest first, then ended newest first.
+[[nodiscard]] inline std::vector<const Job*> ordered_jobs(const std::vector<Job>& all) {
+    std::vector<const Job*> out;
+    out.reserve(all.size());
+    for (const auto& j : all) out.push_back(&j);
+    std::stable_sort(out.begin(), out.end(), [](const Job* a, const Job* b) {
+        if (a->running != b->running) return a->running;
+        return a->running ? a->started < b->started : a->ended > b->ended;
+    });
+    return out;
+}
+
+[[nodiscard]] inline std::size_t running_jobs(const std::vector<Job>& all) {
+    return static_cast<std::size_t>(std::count_if(all.begin(), all.end(),
+                                                  [](const Job& j) { return j.running; }));
+}
+
+// The command as a person says it, cut to about `cols` columns.
+[[nodiscard]] inline std::string short_name(const Job& j, std::size_t cols) {
+    std::string s = tools::bg_jobs::job_name(j.command);
+    if (s.size() <= cols) return s;
+    std::size_t cut = cols > 1 ? cols - 1 : 0;
+    while (cut > 0 && (static_cast<unsigned char>(s[cut]) & 0xC0) == 0x80) --cut;
+    while (cut > 0 && s[cut - 1] == ' ') --cut;
+    return s.substr(0, cut) + "\xe2\x80\xa6";
+}
+
+// "12m", "2h 5m"; empty in the first minute. Minutes only: the chip's clock
+// ticks slowly, so seconds would stand still.
+[[nodiscard]] inline std::string minutes(std::chrono::steady_clock::duration d) {
+    const auto m = std::chrono::duration_cast<std::chrono::minutes>(d).count();
+    if (m < 1)  return {};
+    if (m < 60) return std::to_string(m) + "m";
+    return std::to_string(m / 60) + "h" + (m % 60 ? " " + std::to_string(m % 60) + "m" : "");
+}
+
+// The composer's chip: the running commands by name, oldest first, as many
+// as fit in `room` columns, then "+N". The first is always named.
+[[nodiscard]] inline std::string jobs_chip(const std::vector<Job>& all,
+                                           std::chrono::steady_clock::time_point now,
+                                           std::size_t room) {
+    const std::size_t n = running_jobs(all);
+    std::string out;
+    std::size_t shown = 0;
+    for (const auto* j : ordered_jobs(all)) {
+        if (!j->running) break;
+        std::string one = short_name(*j, std::clamp<std::size_t>(room / (n > 1 ? 2 : 1), 8, 28));
+        if (const auto t = minutes(now - j->started); !t.empty()) one += " " + t;
+        if (shown > 0 && out.size() + one.size() + 7 > room) break;
+        if (shown > 0) out += " \xc2\xb7 ";
+        out += one;
+        ++shown;
+    }
+    if (shown < n) out += " +" + std::to_string(n - shown);
+    return out;
+}
+
+// Every row's id, top to bottom: what the cursor walks.
+[[nodiscard]] inline std::vector<std::string> row_ids(const std::vector<Info>& agents,
+                                                      const std::vector<Job>& jobs) {
+    std::vector<std::string> out;
+    for (const auto* a : ordered(agents))    out.push_back(a->id);
+    for (const auto* j : ordered_jobs(jobs)) out.push_back(j->id);
+    return out;
+}
+
+// A running background agent, else a running command when no agent is at
+// work, else the first row.
+[[nodiscard]] inline std::string default_selection(const std::vector<Info>& agents,
+                                                   const std::vector<Job>& jobs) {
+    if (running(agents, /*background_only=*/false) == 0)
+        for (const auto* j : ordered_jobs(jobs))
+            if (j->running) return j->id;
+    if (!agents.empty()) return default_selection(agents);
+    const auto rows = ordered_jobs(jobs);
     return rows.empty() ? std::string{} : rows.front()->id;
 }
 

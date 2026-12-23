@@ -286,6 +286,72 @@ void agent_detail(std::vector<Element>& out, const Info& a, std::chrono::steady_
     (void)now;
 }
 
+// ── Background commands ───────────────────────────────────────────────
+
+std::string one_line(std::string s) {
+    for (auto& c : s) if (c == '\n' || c == '\r' || c == '\t') c = ' ';
+    return s;
+}
+
+// "exit 0", "exit 137", "stopped", "ended" when the host can't say.
+std::string job_outcome(const pa::Job& j) {
+    if (j.stopped()) return "stopped";
+    return j.code ? "exit " + std::to_string(*j.code) : std::string{"ended"};
+}
+
+// The name in full ink, then what it last printed, dim: every job's state
+// readable without selecting it.
+Panel::Item job_row(const pa::Job& j, const std::vector<std::string>& log,
+                    std::chrono::steady_clock::time_point now) {
+    Panel::Item row;
+    row.badge = j.running ? spinner() : j.stopped() ? std::string{mark::stop}
+              : j.failed() ? std::string{mark::fail} : std::string{mark::ok};
+    row.badge_style = fg_bold(j.running ? info : j.stopped() ? muted : j.failed() ? danger : success);
+    const std::string name = pa::short_name(j, 36);
+    row.leading = name;
+    if (j.running && !log.empty()) row.leading += "   " + one_line(log.back());
+    row.leading_style = fg_dim(muted);
+    for (int i = 0; i < static_cast<int>(name.size()); ++i) row.highlight.push_back(i);
+    row.highlight_fg = j.running ? fg : text_secondary;
+    row.trailing = j.running ? elapsed(now - j.started) : job_outcome(j) + " \xc2\xb7 " + ago(j.ended, now);
+    row.trailing_style = fg_dim(muted);
+    return row;
+}
+
+// The selected command: what it is, how it stands, its newest output.
+void job_detail(std::vector<Element>& out, const Model& m, const pa::Job& j,
+                const std::vector<std::string>& log, bool expanded) {
+    const std::string name = tools::bg_jobs::job_name(j.command);
+    const std::string full = one_line(j.command);
+    out.push_back(pane::Lede{name});
+    if (full != name) out.push_back(pane::Note{"$ " + full});
+    std::string facts = j.id;
+    if (!j.reader.empty()) facts += " \xc2\xb7 started by a subagent";
+    else if (!j.conversation.empty() && j.conversation != m.d.current.id.value)
+        facts += " \xc2\xb7 started in another thread";
+    out.push_back(pane::Note{std::move(facts)});
+    if (!j.running) {
+        const auto took = elapsed(j.ended - j.started);
+        using K = pane::Status::Kind;
+        out.push_back(j.stopped()
+            ? pane::Status{std::string{mark::stop} + (j.by_user ? " stopped by you" : " stopped by the agent"),
+                           " after " + took, K::Quiet}
+            : j.failed()
+            ? pane::Status{std::string{mark::fail} + " " + job_outcome(j), " after " + took, K::Error}
+            : pane::Status{std::string{mark::ok} + " " + job_outcome(j), " after " + took, K::Ok});
+    }
+    // Expanded: what the terminal has room for beside the list and chrome.
+    const std::size_t kRows = expanded
+        ? static_cast<std::size_t>(std::clamp(panel_terminal_rows() - 24, 6, 40)) : 5;
+    // Without a log file, an ended job still has the tail it reported.
+    const auto lines = log.empty() && !j.running ? tools::bg_jobs::last_lines(j.tail, kRows) : log;
+    for (std::size_t i = lines.size() > kRows ? lines.size() - kRows : 0; i < lines.size(); ++i)
+        out.push_back(pane::ChildOutput{.text = lines[i], .failed = j.failed()});
+    if (lines.empty())
+        out.push_back(pane::Note{j.running ? "No output yet." : "It printed nothing."});
+    if (!j.log.empty() && (expanded || !j.running)) out.push_back(pane::Help{"Full output: " + j.log});
+}
+
 }  // namespace
 
 Element agents_panel(const Model& m) {
@@ -295,19 +361,24 @@ Element agents_panel(const Model& m) {
     const auto rows = pa::ordered(m.d.agents);
     const std::size_t running = pa::running(m.d.agents, /*background_only=*/false);
     const Info* sel = pa::find(m.d.agents, p->selected);
+    const auto jobs = pa::ordered_jobs(m.d.jobs);
+    const std::size_t running_jobs = pa::running_jobs(m.d.jobs);
+    const pa::Job* job = sel ? nullptr : pa::find_job(m.d.jobs, p->selected);
 
     Panel::Config cfg;
     cfg.header_rule = false;
-    cfg.title  = running > 0 ? " Agents \xc2\xb7 " + std::to_string(running) + " running "
-                             : std::string{" Agents "};
+    // "Agents" while there are only agents; both kinds share the wider name.
+    cfg.title = jobs.empty() && !rows.empty() ? " Agents " : " Background ";
+    if (const auto n = running + running_jobs; n > 0)
+        cfg.title += "\xc2\xb7 " + std::to_string(n) + " running ";
     cfg.accent    = role_brand_alt;
     cfg.min_width = kPanelWide;
     cfg.scroll    = nullptr;
 
-    if (rows.empty()) {
+    if (rows.empty() && jobs.empty()) {
         cfg.prebuilt.push_back(pane::Empty{
-            "No agents yet.",
-            "Ask for work \"in the background\" and keep talking while it runs."});
+            "Nothing is running in the background.",
+            "Ask for work \"in the background\", or press ctrl+b while a command holds up the turn."});
         cfg.viewport_h = 2;
     } else {
         std::size_t type_w = 0;
@@ -315,7 +386,7 @@ Element agents_panel(const Model& m) {
             type_w = std::max(type_w, a->agent_type.size()
                                       + 3 * static_cast<std::size_t>(pa::depth(m.d.agents, *a)));
         bool in_finished = false;
-        if (rows.front()->state == State::Running)
+        if (!rows.empty() && rows.front()->state == State::Running)
             cfg.items.push_back(section_header(SectionHeader{"Running", info}));
         for (const auto* a : rows) {
             if (a->state != State::Running && !in_finished && pa::depth(m.d.agents, *a) == 0) {
@@ -328,25 +399,44 @@ Element agents_panel(const Model& m) {
             row.active = m.ui.agent_view && m.ui.agent_view->id == a->id;
             cfg.items.push_back(std::move(row));
         }
+        if (!jobs.empty())
+            cfg.items.push_back(section_header(SectionHeader{"Commands", running_jobs > 0 ? info : muted}));
+        static const std::vector<std::string> kNoLog;
+        const auto log_of = [&](const pa::Job& j) -> const std::vector<std::string>& {
+            const auto it = p->logs.find(j.id);
+            return it != p->logs.end() ? it->second : kNoLog;
+        };
+        for (const auto* j : jobs) {
+            if (job == j) cfg.selected = static_cast<int>(cfg.items.size());
+            cfg.items.push_back(job_row(*j, log_of(*j), now));
+        }
         cfg.viewport_h = std::min(static_cast<int>(cfg.items.size()), 9);
     }
     // The spinners and the elapsed clocks move on their own.
-    if (running > 0) maya::anim::keep_animating_after(100);
+    if (running + running_jobs > 0) maya::anim::keep_animating_after(100);
 
     if (sel) {
         cfg.footer.push_back(pane::Rule{});
         agent_detail(cfg.footer, *sel, now);
+    } else if (job) {
+        cfg.footer.push_back(pane::Rule{});
+        const auto it = p->logs.find(job->id);
+        job_detail(cfg.footer, m, *job, it != p->logs.end() ? it->second : std::vector<std::string>{},
+                   p->expanded);
     }
 
-    const bool live = sel && sel->state == State::Running;
-    if (p->confirm_stop && sel)
-        cfg.note = "x again to stop " + sel->agent_type + " \xc2\xb7 any other key cancels";
+    const bool live = (sel && sel->state == State::Running) || (job && job->running);
+    if (p->confirm_stop && (sel || job))
+        cfg.note = "x again to stop " + (sel ? sel->agent_type : pa::short_name(*job, 36))
+                 + " \xc2\xb7 any other key cancels";
 
     cfg.footer.push_back(pane::Gap{});
     std::vector<Hint> keys;
     if (sel) keys.push_back({"Enter", "go inside", 5, role_brand_alt});
-    if (rows.size() > 1) keys.push_back({mark::updown, "agent", 4});
-    if (live && !sel->background) keys.push_back({"b", "background", 4, info});
+    if (job) keys.push_back({"Enter", p->expanded ? "less output" : "more output", 5, role_brand_alt});
+    if (rows.size() + jobs.size() > 1)
+        keys.push_back({mark::updown, jobs.empty() ? "agent" : "select", 4});
+    if (live && sel && !sel->background) keys.push_back({"b", "background", 4, info});
     if (live) keys.push_back({"x", p->confirm_stop ? "confirm stop" : "stop", 3, danger});
     keys.push_back({"Esc", "close", 4});
     cfg.footer.push_back(key_hints(std::move(keys)));

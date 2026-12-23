@@ -1,12 +1,13 @@
-# Loop mode (`^B`) — repeat a prompt until you stop it
+# Loop mode (`/loop`) — repeat a prompt until you stop it
 
-**Status:** SHIPPED (v0.7.0).
+**Status:** SHIPPED (v0.7.0). It was `^B` until 0.9.83; that key now only
+moves running work to the background.
 
 Some prompts are worth sending more than once: *"fix the next failing test"*,
 *"keep refactoring until the build is clean"*, *"check whether the deploy
-finished"*. Before this you held <kbd>Enter</kbd> or retyped. `^B` arms the
-message and xibe re-sends it after **every completed turn** until you press
-`^B` again.
+finished"*. Before this you held <kbd>Enter</kbd> or retyped. `/loop <message>`
+arms the message and xibe re-sends it after **every completed turn** until you
+press <kbd>Esc</kbd>.
 
 ## The shape
 
@@ -15,7 +16,8 @@ message and xibe re-sends it after **every completed turn** until you press
 | What repeats | A **snapshot** taken at arm time (`loop_text` / `loop_attachments`) |
 | When it repeats | After a turn that **ended normally**, from `finalize_turn` |
 | On failure | **Back off**, don't stop and don't spin (see below) |
-| On <kbd>Esc</kbd> | Stop outright — Esc means stop |
+| On <kbd>Esc</kbd> | Stop outright — Esc means stop, also between rounds |
+| Stop after this turn | **Stop looping** in the palette (`^K`) |
 | Composer while armed | Shows the armed prompt, **read-only** |
 | Wire visibility | **None** — an auto-send is a plain user turn |
 
@@ -114,7 +116,7 @@ fires again on the turn after it.
 
 - arming on an empty composer is refused;
 - disarm clears every field and leaves the live composer text alone;
-- typing and backspace are ignored while looping, `^B` still disarms from
+- typing and backspace are ignored while looping, the toggle still disarms from
   inside the lock, and editing resumes afterwards;
 - a failed iteration is never ready immediately, consecutive failures
   escalate, success resets the escalation, rate-limit backs off harder than
@@ -128,6 +130,7 @@ fires again on the turn after it.
 - `src/runtime/app/update/stream.cpp` — re-send on turn completion; backoff on
   terminal error.
 - `src/runtime/app/update/meta.cpp` — Tick resume for a sleeping loop.
-- `src/runtime/app/subscribe.cpp` — `^B` binding; `animation_demand` term.
+- `src/runtime/app/update/submit.cpp` — the `/loop` action.
+- `src/runtime/app/subscribe.cpp` — Esc between rounds; `animation_demand` term.
 - `src/runtime/view/composer.cpp` + `third_party/maya/include/maya/widget/xibe/composer.hpp` —
   the chip, the border tint, `read_only`.

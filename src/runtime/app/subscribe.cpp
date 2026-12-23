@@ -174,9 +174,11 @@ bool animation_demand(const Model& m) noexcept {
 bool agents_animating(const Model& m) noexcept {
     if (m.ui.agent_view && m.ui.agent_view->live) return true;
     return m.ui.panel.is<ui::panel::Agents>()
-        && std::any_of(m.d.agents.begin(), m.d.agents.end(), [](const auto& a) {
-               return a.state == tools::agent_jobs::State::Running;
-           });
+        && (std::any_of(m.d.agents.begin(), m.d.agents.end(), [](const auto& a) {
+                return a.state == tools::agent_jobs::State::Running;
+            })
+            || std::any_of(m.d.jobs.begin(), m.d.jobs.end(),
+                           [](const auto& j) { return j.running; }));
 }
 
 namespace {
@@ -1226,11 +1228,10 @@ std::optional<Msg> on_global(const KeyEvent& ev) {
                 case U'd': case U'D': return OpenAgents{};
                 case U't': case U'T': return OpenTodoModal{};
                 case U'e': case U'E': return ComposerOpenEditor{};
-                // ^B — LOOP: send this message, then keep re-sending it after
-                // every completed turn until toggled off. Global (not
-                // composer-local) so it can also be disarmed mid-stream,
-                // when the composer isn't the thing taking keys.
-                case U'b': case U'B': return ComposerToggleLoop{};
+                // ^B — BACKGROUND, and only that: stop waiting on the running
+                // command or subagent (#167). With nothing to move it says so.
+                // Loop is /loop.
+                case U'b': case U'B': return MoveToBackground{};
                 case U'g': case U'G': return OpenCodeBlocks{};
                 case U'o': case U'O': return OpenToolOutput{};
                 case U's': case U'S': return OpenSmartMode{};
@@ -1708,6 +1709,13 @@ std::optional<Msg> on_key(const Model& m, const KeyEvent& ev) {
                 && std::holds_alternative<SpecialKey>(ev.key)
                 && std::get<SpecialKey>(ev.key) == SpecialKey::Escape)
                 return CancelStream{};
+            // Between two rounds of a /loop (it is waiting out a failure) there
+            // is no turn to cancel, but Esc still means stop: the box is
+            // locked, so this is the way out.
+            if (!turn_active && m.ui.composer.looping()
+                && std::holds_alternative<SpecialKey>(ev.key)
+                && std::get<SpecialKey>(ev.key) == SpecialKey::Escape)
+                return ComposerToggleLoop{};
             // Ctrl+←/→ — quick-cycle threads, same deck order as Alt+←/→
             // (← = newer, → = older). Only when the composer is EMPTY:
             // with text in the box Ctrl+arrows stay jump-by-word
@@ -1886,6 +1894,12 @@ Sub subscribe(const Model& m) {
     Sub jobs_sub = cmd::background_jobs_sub();
     // The Agents registry (#156): always on, like the jobs stream.
     Sub agents_sub = cmd::agents_sub();
+    // The background commands' list, always on; and the output of those the
+    // open panel shows.
+    const auto key = subs_key(m);
+    agents_sub = Sub::batch(std::move(agents_sub), cmd::jobs_list_sub());
+    if (!key.job_logs.empty())
+        agents_sub = Sub::batch(std::move(agents_sub), cmd::job_logs_sub(key.job_logs));
     // Inside an agent: its transcript, keyed by the agent.
     if (m.ui.agent_view)
         agents_sub = Sub::batch(std::move(agents_sub), cmd::agent_view_sub(m.ui.agent_view->id));
@@ -1902,8 +1916,12 @@ Sub subscribe(const Model& m) {
                           std::move(agents_sub));
     // Nothing else moving, but an agent is at work: the ◆ chip's clock
     // goes on, once a second, so a quiet run never looks frozen.
-    if (subs_key(m).agents_working)
+    if (key.agents_working)
         return Sub::batch(Sub::every(std::chrono::milliseconds{1000}, Tick{}),
+                          std::move(login_sub), std::move(jobs_sub),
+                          std::move(agents_sub));
+    if (key.jobs_running)
+        return Sub::batch(Sub::every(std::chrono::milliseconds{20'000}, Tick{}),
                           std::move(login_sub), std::move(jobs_sub),
                           std::move(agents_sub));
     return Sub::batch(std::move(login_sub), std::move(jobs_sub), std::move(agents_sub));
@@ -1926,6 +1944,12 @@ SubsKey subs_key(const Model& m) noexcept {
     k.agents_working = std::any_of(m.d.agents.begin(), m.d.agents.end(), [](const auto& a) {
         return a.state == tools::agent_jobs::State::Running;
     });
+    k.jobs_running = std::any_of(m.d.jobs.begin(), m.d.jobs.end(),
+                                 [](const auto& j) { return j.running; });
+    if (const auto* p = m.ui.panel.get<ui::panel::Agents>())
+        for (const auto& j : m.d.jobs)
+            if ((j.running || j.id == p->selected) && !j.log.empty())
+                k.job_logs.emplace(j.id, j.log);
 
     return k;
 }

@@ -214,6 +214,7 @@ set(XIBE_TOOL_SOURCES
     src/tool/util/shell_reads.cpp
     src/tool/subagent.cpp
     src/tool/agent_jobs.cpp
+    src/tool/bg_jobs.cpp
     src/tool/detach.cpp
     src/tool/agent_resume.cpp
     src/tool/skills.cpp

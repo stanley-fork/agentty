@@ -144,9 +144,9 @@ TEST_CASE("agents panel: empty state says how to start one") {
     install_stub_deps();
     Model m = open_with({});
     const auto f = frame(m);
-    CHECK(has(f, "Agents"));
-    CHECK(has(f, "No agents yet"));
-    CHECK(has(f, "in the background"));
+    CHECK(has(f, "Background"));
+    CHECK(has(f, "Nothing is running in the background"));
+    CHECK(has(f, "ctrl+b"));
     CHECK(has(f, "Esc"));
 }
 
@@ -636,4 +636,118 @@ TEST_CASE("agents: a report goes to the thread that started the agent") {
     auto [m3, c3] = app::update(std::move(m2), Msg{BackgroundJobDone{
         "sa-3", "[background] subagent sa-3 (coder: z) finished after 1s.\n\nok", true, ""}});
     CHECK(m3.d.current.messages.size() == 2);
+}
+
+// ── Background commands in the same panel ─────────────────────────────
+
+namespace {
+std::vector<tools::bg_jobs::Job> sample_jobs() {
+    const auto now = maya::anim_now();   // other tests skew it; the view reads it too
+    tools::bg_jobs::Job bad;
+    bad.id = "proc-1"; bad.command = "npm test"; bad.running = false; bad.code = 1;
+    bad.started = now - 100s; bad.ended = now - 60s; bad.tail = "ok 1\nFAIL login\n";
+    tools::bg_jobs::Job dev;
+    dev.id = "proc-2"; dev.command = "npm run dev"; dev.log = "/tmp/xibe-proc/2.log";
+    dev.started = now - 75s;
+    return {bad, dev};
+}
+Model step(Model m, Msg msg) { return app::update(std::move(m), std::move(msg)).first; }
+}  // namespace
+
+TEST_CASE("background panel: commands sit under the agents, with their output") {
+    install_stub_deps();
+    Model m = step(open_with({}), Msg{JobsChanged{sample_jobs()}});
+    // The one that is running, though it started later.
+    CHECK(m.ui.panel.get<pn::Agents>()->selected == "proc-2");
+    CHECK(app::subs_key(m).job_logs.contains("proc-2"));
+    CHECK(app::agents_animating(m));   // its spinner and clock move
+    CHECK(has(frame(m), "No output yet."));
+    std::vector<std::string> out;
+    for (int i = 1; i <= 20; ++i) out.push_back("line " + std::to_string(i) + ";");
+    out.push_back("listening on :5173");
+    m = step(std::move(m), Msg{JobLogs{{{"proc-2", out}}}});
+    auto f = frame(m);
+    CHECK(has(f, "Background \xc2\xb7 1 running"));
+    CHECK(has(f, "COMMANDS"));
+    CHECK(has(f, "npm run dev   listening on :5173"));   // its row says how it's doing
+    CHECK(has(f, "exit 1"));
+    CHECK(has(f, "x stop"));
+    CHECK_FALSE(has(f, "go inside"));
+    // Enter: more of its output; again: less.
+    CHECK_FALSE(has(f, "line 16;"));
+    m = step(std::move(m), Msg{AgentsSend{}});
+    CHECK_FALSE(m.ui.agent_view);
+    CHECK(has(frame(m), "line 16;"));
+    CHECK(has(frame(m), "less output"));
+    m = step(std::move(m), Msg{AgentsSend{}});
+    CHECK_FALSE(has(frame(m), "line 16;"));
+
+    m = step(std::move(m), Msg{AgentsMove{+1}});
+    CHECK(m.ui.panel.get<pn::Agents>()->selected == "proc-1");
+    f = frame(m);
+    CHECK(has(f, "FAIL login"));                 // no log file: its reported tail
+    CHECK(has(f, "listening on :5173"));         // the server's row is still live
+    CHECK_FALSE(has(f, "x stop"));
+
+    // With agents too, one cursor walks both.
+    m = step(std::move(m), Msg{AgentsChanged{sample()}});
+    m = step(std::move(m), Msg{AgentsMove{-1000}});
+    CHECK(m.ui.panel.get<pn::Agents>()->selected == "sa-1b1a8");
+    m = step(std::move(m), Msg{AgentsMove{+1000}});
+    CHECK(m.ui.panel.get<pn::Agents>()->selected == "proc-1");
+    CHECK(app::subs_key(step(std::move(m), Msg{CloseAgents{}})).job_logs.empty());
+}
+
+TEST_CASE("background panel: stopping a command takes two presses") {
+    install_stub_deps();
+    Model m = step(open_with({}), Msg{JobsChanged{sample_jobs()}});
+    m = step(std::move(m), Msg{AgentsStop{}});
+    CHECK(m.ui.panel.get<pn::Agents>()->confirm_stop);
+    CHECK(has(frame(m), "x again to stop npm run dev"));
+    // It ended by itself in between: nothing is armed any more.
+    auto jobs = sample_jobs();
+    jobs[1].running = false; jobs[1].code = 0; jobs[1].ended = std::chrono::steady_clock::now();
+    m = step(std::move(m), Msg{JobsChanged{jobs}});
+    CHECK_FALSE(m.ui.panel.get<pn::Agents>()->confirm_stop);
+    // One the agent stopped isn't a failure.
+    jobs[1].code = 143; jobs[1].let_go = true;
+    m = step(std::move(m), Msg{JobsChanged{jobs}});
+    CHECK(has(frame(m), "stopped by the agent"));
+    CHECK_FALSE(has(frame(m), "exit 143"));
+}
+
+TEST_CASE("background: the chip names commands, and quitting with one running asks once") {
+    install_stub_deps();
+    Model m = step(Model{}, Msg{JobsChanged{sample_jobs()}});
+    CHECK(ui::composer_config(m).agents == "npm run dev 1m");
+    CHECK_FALSE(app::subs_key(m).agents_working);   // not the once-a-second clock
+    CHECK(app::subs_key(m).jobs_running);
+    const Model both = step(step(Model{}, Msg{JobsChanged{sample_jobs()}}), Msg{AgentsChanged{sample()}});
+    CHECK(has(ui::composer_config(both).agents, "npm"));
+    CHECK(ui::composer_config(both).agents.starts_with("2 agents"));
+    // On a real screen, at several widths, the chip is there.
+    for (int w : {70, 100, 160}) CHECK(has(screen(m, w), "npm run"));
+
+    m = step(std::move(m), Msg{Quit{}});
+    CHECK(has(m.s.status, "npm run dev is still running \xc2\xb7 ^C again"));
+    CHECK(m.d.quit_armed_until > m.now);
+    auto q = step(step(step(Model{}, Msg{JobsChanged{sample_jobs()}}), Msg{AgentsChanged{sample()}}), Msg{Quit{}});
+    CHECK(has(q.s.status, "A subagent and npm run dev are still running"));
+}
+
+TEST_CASE("background: the chip fits its room and never hides how many there are") {
+    const auto now = std::chrono::steady_clock::now();
+    std::vector<tools::bg_jobs::Job> jobs;
+    for (const char* c : {"npm run dev", "cmake --build build -j12", "cargo watch"}) {
+        tools::bg_jobs::Job j;
+        j.id = "proc-" + std::to_string(jobs.size()); j.command = c;
+        j.started = now - std::chrono::minutes{125 - 60 * static_cast<int>(jobs.size())};
+        jobs.push_back(j);
+    }
+    namespace pa = ui::panel::agents;
+    CHECK(pa::jobs_chip(jobs, now, 200)
+          == "npm run dev 2h 5m \xc2\xb7 cmake --build build -j12 1h 5m \xc2\xb7 cargo watch 5m");
+    CHECK(pa::jobs_chip(jobs, now, 24).ends_with(" +2"));
+    CHECK(pa::jobs_chip(jobs, now, 24).starts_with("npm run dev"));
+    CHECK(pa::jobs_chip({}, now, 24).empty());
 }

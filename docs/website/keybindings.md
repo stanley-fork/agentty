@@ -40,7 +40,7 @@ These work from the main screen.
 | [[Ctrl+P]] | Provider picker (add or switch backends, hosts, accounts) |
 | [[Ctrl+S]] | Smart Mode overlay (routing + learning) |
 | [[Ctrl+T]] | Todo / plan view |
-| [[Ctrl+D]] | [Agents](/docs/subagents#background-subagents): go inside a subagent this session started, or stop one |
+| [[Ctrl+D]] | [Agents and background commands](/docs/subagents#background-commands): go inside a subagent this session started, watch a running command, or stop either |
 | [[Ctrl+G]] | Run a code block from the newest reply on your real terminal |
 | [[Ctrl+R]] | [Review pending diffs](clip:diff-review) |
 | [[Ctrl+O]] | Tool output viewer: browse the full output of past tool calls |
@@ -48,7 +48,7 @@ These work from the main screen.
 | [[Ctrl+L]] | Stats: tokens, cache, tools, latency for this thread |
 | [[Ctrl+Y]] | Redraw the screen (inside the composer [[Ctrl+Y]] is redo) |
 | [[Ctrl+E]] | Edit the prompt in `$XIBE_EDITOR` or `$EDITOR` |
-| [[Ctrl+B]] | While a shell command or subagent holds up the turn: [move it to the background](#move-running-work-to-the-background) and send what you typed now. Otherwise, Loop: send this message, then send it again after every finished turn until you press it again |
+| [[Ctrl+B]] | [Move to the background](#move-running-work-to-the-background) the shell command or subagent that is holding up the turn, and send what you typed now |
 | [[S-Tab]] | Cycle permission profile (Write → Ask → Minimal) |
 | [[Ctrl+C]] | Quit |
 
@@ -139,7 +139,11 @@ When the agent is waiting on a long shell command (a build, a test suite) or a s
 - **A subagent** moves to the background, the same as [[b]] in [[Ctrl+D]]. Its report arrives in the thread when it finishes.
 - **What you typed, and anything you queued, goes in right away**, so the agent answers you next and picks the background work up when it reports back.
 
-You don't need to remember the key. After a few seconds of waiting, the empty composer names what's running and for how long (`` `npm test` running 42s · ctrl+b to background it``), and while you type the footer reads `↵ queues · ctrl+b sends now`. It's also in the command palette ([[Ctrl+K]]) as **Move to background**, or type `/background`. A toast confirms the move. When nothing is running, [[Ctrl+B]] is Loop as before. A command started with `on_timeout:"kill"` runs in the foreground on purpose and can't be moved.
+You don't need to remember the key. After a few seconds of waiting, the empty composer names what's running and for how long (`` `npm test` running 42s · ctrl+b to background it``), and while you type the footer reads `↵ queues · ctrl+b sends now`. It's also in the command palette ([[Ctrl+K]]) as **Move to background**, or type `/background`. A toast confirms the move. When nothing is running, [[Ctrl+B]] just says so. A command started with `on_timeout:"kill"` runs in the foreground on purpose and can't be moved.
+
+## Repeat a message
+
+`/loop <message>` sends the message, then sends it again after every finished turn ("fix the next failing test"). While it runs the composer shows the message, locked, and a `⟳ LOOP ×3` chip counts the rounds. If a turn fails, the loop waits before it tries again. [[Esc]] stops the turn and the loop; **Stop looping** in [[Ctrl+K]] lets the turn finish first. To work towards something that can be checked, use [`/goal`](/docs/slash-commands) instead: it stops by itself when it's done.
 
 ## Thread list ([[Ctrl+J]])
 
@@ -196,10 +200,10 @@ The thinking reader ([[Ctrl+U]]) uses the same keys; [[Ctrl+U]] closes it.
 
 | Key | Action |
 |---|---|
-| [[↑]] / [[↓]] | Select an agent |
-| [[Enter]] | Go inside it: its conversation in a window over the transcript, the composer talks to it |
+| [[↑]] / [[↓]] | Select an agent or a background command |
+| [[Enter]] | Go inside an agent: its conversation in a window over the transcript, the composer talks to it. On a command: show more of its output |
 | [[b]] | Move the selected agent to the background, so the turn waiting on it carries on |
-| [[x]] | Stop the selected agent (press twice). Its report still arrives |
+| [[x]] | Stop the selected agent or command (press twice). An agent's report still arrives |
 | [[Esc]] or [[Ctrl+D]] | Close |
 
 Inside an agent its window covers the composer: [[↑]] / [[↓]] scroll it three rows, [[Shift+↑]] / [[Shift+↓]] or [[PgUp]] / [[PgDn]] a page, [[Home]] / [[End]] to the oldest / newest. Typing brings the composer back and [[Enter]] sends your message to the agent (it reads it before its next step); with a draft, [[Ctrl+Home]] / [[Ctrl+End]] still jump. [[Esc]] steps back out one level.

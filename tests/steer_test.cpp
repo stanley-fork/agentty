@@ -223,9 +223,16 @@ TEST_CASE("steer: the flag survives save and reload") {
     CHECK_MESSAGE(!j.contains("steered"), "an ordinary message gains no bytes");
 }
 
+namespace {
+// A composer message can start a background sign-in check, which holds sends
+// until it answers; no worker runs here. Say one was just done.
+void no_refresh_probe(Model& m) { m.s.last_refresh_probe_at = app::kTestEpoch; }
+}  // namespace
+
 TEST_CASE("steer: idle, Alt+Enter sends the queue now") {
     install_stub_deps();
     Model m;
+    no_refresh_probe(m);
     m.d.current.id = ThreadId{"t-steer"};
     m.d.model_id   = ModelId{"claude-opus-4-5"};
     m.ui.composer.queued.push_back({"left over", {}});
@@ -248,6 +255,13 @@ Model running_call(const char* name, json args) {
     tc.args = std::move(args);
     return m;
 }
+// A real key press, through the same table the app uses.
+Model press(Model m, const maya::KeyEvent& ev) {
+    if (auto msg = app::on_key(m, ev)) return send(std::move(m), std::move(*msg));
+    return m;
+}
+const maya::KeyEvent kCtrlB{maya::CharKey{U'b'}, {.ctrl = true}, {}};
+const maya::KeyEvent kEsc{maya::SpecialKey::Escape, {}, {}};
 }  // namespace
 
 TEST_CASE("background: what Ctrl+B can move") {
@@ -271,7 +285,7 @@ TEST_CASE("background: Ctrl+B moves the call and sends what's queued") {
     install_stub_deps();
     Model m = running_call("shell", {{"command", "npm test"}});
     m.ui.composer.queued.push_back({"what does the parser return?", {}});
-    m = send(std::move(m), Msg{ComposerToggleLoop{}});
+    m = press(std::move(m), kCtrlB);
 
     CHECK_FALSE(m.ui.composer.loop_armed);
     REQUIRE(m.d.detaching.size() == 1);
@@ -287,7 +301,7 @@ TEST_CASE("background: what you typed goes in with it") {
     install_stub_deps();
     Model m = running_call("shell", {{"command", "npm test"}});
     m.ui.composer.text = "while that runs, what does parse() return?";
-    m = send(std::move(m), Msg{ComposerToggleLoop{}});
+    m = press(std::move(m), kCtrlB);
     CHECK_FALSE(m.ui.composer.loop_armed);
     CHECK(m.ui.composer.text.empty());
     REQUIRE(m.ui.composer.queued.size() == 1);
@@ -309,19 +323,79 @@ TEST_CASE("background: the palette row does the same, and says so when there's n
     CHECK(idle.s.status.find("nothing is running") != std::string::npos);
 }
 
-TEST_CASE("background: with nothing running, Ctrl+B is still Loop") {
-    install_stub_deps();
-    Model m = running_call("read", {{"path", "a"}});
-    m.ui.composer.text = "run it again";
-    m = send(std::move(m), Msg{ComposerToggleLoop{}});
-    CHECK(m.d.detaching.empty());
-    CHECK(m.ui.composer.loop_armed);
-}
-
-TEST_CASE("background: nothing running, an empty box still explains Loop") {
+TEST_CASE("background: with nothing to move, Ctrl+B says so and sends nothing") {
     install_stub_deps();
     Model m;
-    m = send(std::move(m), Msg{ComposerToggleLoop{}});
+    m.ui.composer.text = "run it again";
+    m = press(std::move(m), kCtrlB);
     CHECK(m.d.detaching.empty());
-    CHECK(m.s.status.find("loop") != std::string::npos);
+    CHECK_FALSE(m.ui.composer.loop_armed);
+    CHECK(m.ui.composer.text == "run it again");
+    CHECK(m.d.current.messages.empty());
+    CHECK(m.s.status.find("nothing is running") != std::string::npos);
+}
+
+// ── /loop: send a message again after every turn ───────────────────────────
+
+namespace {
+Model loop_ready_model() {
+    Model m;
+    m.d.current.id = ThreadId{"t-loop"};
+    m.d.model_id   = ModelId{"claude-opus-4-5"};
+    no_refresh_probe(m);
+    return m;
+}
+}  // namespace
+
+TEST_CASE("loop: /loop <message> sends the message and keeps it armed") {
+    install_stub_deps();
+    Model m = loop_ready_model();
+    m.ui.composer.text = "/loop fix the next failing test";
+    m = send(std::move(m), Msg{ComposerSubmit{}});
+    CHECK(m.ui.composer.looping());
+    CHECK(m.ui.composer.loop_text == "fix the next failing test");
+    CHECK(m.ui.composer.text == "fix the next failing test");   // on show, locked
+    REQUIRE_FALSE(m.d.current.messages.empty());
+    CHECK(m.d.current.messages.front().text == "fix the next failing test");
+    CHECK(m.s.active());
+
+    // Esc stops the turn and the loop with it.
+    m = press(std::move(m), kEsc);
+    CHECK_FALSE(m.ui.composer.looping());
+    CHECK(m.s.is_idle());
+}
+
+TEST_CASE("loop: Esc also stops one that is waiting between rounds") {
+    install_stub_deps();
+    Model m = loop_ready_model();
+    m.ui.composer.text = m.ui.composer.loop_text = "go";
+    m.ui.composer.loop_armed = true;
+    m.ui.composer.loop_iterations = 2;
+    m.ui.composer.loop_wait_until_ms = 1;   // backing off
+    m = press(std::move(m), kEsc);
+    CHECK_FALSE(m.ui.composer.looping());
+    CHECK(m.ui.composer.loop_wait_until_ms == 0);   // nothing keeps the clock running
+    CHECK(m.s.status.find("loop off") != std::string::npos);
+}
+
+TEST_CASE("loop: alone, /loop says how to use it") {
+    install_stub_deps();
+    Model m = loop_ready_model();
+    m.ui.composer.text = "/loop";
+    m = send(std::move(m), Msg{ComposerSubmit{}});
+    CHECK_FALSE(m.ui.composer.loop_armed);
+    CHECK(m.d.current.messages.empty());
+    CHECK(m.s.status.find("/loop <message>") != std::string::npos);
+}
+
+TEST_CASE("loop: Ctrl+B under a loop moves the command and leaves the loop alone") {
+    install_stub_deps();
+    Model m = running_call("shell", {{"command", "npm test"}});
+    m.ui.composer.text = m.ui.composer.loop_text = "go";
+    m.ui.composer.loop_armed = true;
+    m = press(std::move(m), kCtrlB);
+    CHECK(m.d.detaching.size() == 1);
+    CHECK(m.ui.composer.looping());
+    CHECK(m.ui.composer.text == "go");
+    CHECK(m.ui.composer.queued.empty());   // the looped prompt isn't a draft
 }

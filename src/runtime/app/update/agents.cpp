@@ -53,7 +53,7 @@ Cmd agents_update(Model& m, msg::AgentsMsg am) {
     return std::visit(maya::overload{
         [&](OpenAgents) -> Cmd {
             pn::Agents pane{};
-            pane.selected = pa::default_selection(m.d.agents);
+            pane.selected = pa::default_selection(m.d.agents, m.d.jobs);
             m.ui.panel.descend(std::move(pane));
             return Cmd::none();
         },
@@ -64,26 +64,43 @@ Cmd agents_update(Model& m, msg::AgentsMsg am) {
         [&](AgentsMove e) -> Cmd {
             auto* p = m.ui.panel.get<pn::Agents>();
             if (!p) return Cmd::none();
-            const auto rows = pa::ordered(m.d.agents);
+            const auto rows = pa::row_ids(m.d.agents, m.d.jobs);
             if (rows.empty()) return Cmd::none();
             int at = 0;
             for (std::size_t i = 0; i < rows.size(); ++i)
-                if (rows[i]->id == p->selected) at = static_cast<int>(i);
+                if (rows[i] == p->selected) at = static_cast<int>(i);
             const int n = static_cast<int>(rows.size());
             at = std::clamp(at + e.delta, 0, n - 1);
-            p->selected     = rows[static_cast<std::size_t>(at)]->id;
+            const auto& to = rows[static_cast<std::size_t>(at)];
+            if (to != p->selected) p->expanded = false;
+            p->selected     = to;
             p->confirm_stop = false;
             return Cmd::none();
         },
         [&](AgentsSend) -> Cmd {
             // Enter: go inside the selected agent.
             auto* p = m.ui.panel.get<pn::Agents>();
+            // A command has no inside: Enter shows more of its output.
+            if (p && pa::find_job(m.d.jobs, p->selected)) {
+                p->confirm_stop = false;
+                p->expanded     = !p->expanded;
+                return Cmd::none();
+            }
             if (!p || !pa::find(m.d.agents, p->selected)) return Cmd::none();
             return agents_update(m, msg::AgentsMsg{OpenAgentView{p->selected}});
         },
         [&](AgentsStop) -> Cmd {
             auto* p = m.ui.panel.get<pn::Agents>();
             if (!p) return Cmd::none();
+            if (const auto* j = pa::find_job(m.d.jobs, p->selected)) {
+                if (!j->running) return Cmd::none();
+                if (!p->confirm_stop) {
+                    p->confirm_stop = true;
+                    return Cmd::none();
+                }
+                p->confirm_stop = false;
+                return cmd::job_stop(j->id);
+            }
             const auto* a = pa::find(m.d.agents, p->selected);
             if (!a || a->state != pa::State::Running) return Cmd::none();
             // Two presses: a stop throws away the rest of the run's work.
@@ -109,14 +126,35 @@ Cmd agents_update(Model& m, msg::AgentsMsg am) {
             m.d.agents = std::move(e.agents);
             ++m.d.agents_rev;
             if (auto* p = m.ui.panel.get<pn::Agents>())
-                if (!pa::find(m.d.agents, p->selected))
-                    p->selected = pa::default_selection(m.d.agents);
+                if (!pa::find(m.d.agents, p->selected) && !pa::find_job(m.d.jobs, p->selected))
+                    p->selected = pa::default_selection(m.d.agents, m.d.jobs);
             if (auto& v = m.ui.agent_view) {
                 // Not in the list any more (a long-finished run dropped to
                 // make room): it isn't working, whatever it showed last.
                 const auto* a = pa::find(m.d.agents, v->id);
                 v->live = a && a->state == pa::State::Running;
             }
+            return Cmd::none();
+        },
+        [&](JobsChanged& e) -> Cmd {
+            m.d.jobs = std::move(e.jobs);
+            ++m.d.agents_rev;
+            if (auto* p = m.ui.panel.get<pn::Agents>()) {
+                if (!pa::find(m.d.agents, p->selected) && !pa::find_job(m.d.jobs, p->selected)) {
+                    p->selected = pa::default_selection(m.d.agents, m.d.jobs);
+                    p->expanded = false;
+                }
+                // It ended between the two presses: nothing left to confirm.
+                if (const auto* j = pa::find_job(m.d.jobs, p->selected); j && !j->running)
+                    p->confirm_stop = false;
+            }
+            return Cmd::none();
+        },
+        [&](JobLogs& e) -> Cmd {
+            // Merged: a job that just ended leaves the stream, not the screen.
+            if (auto* p = m.ui.panel.get<pn::Agents>())
+                for (auto& [id, lines] : e.lines)
+                    p->logs[id] = std::move(lines);
             return Cmd::none();
         },
         [&](OpenAgentView& e) -> Cmd {

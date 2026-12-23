@@ -3424,6 +3424,10 @@ Cmd stream_update(Model& m, msg::StreamMsg sm) {
             seal_thinking(m, m.now);
             // Esc stops a `/goal` loop too; `/goal resume` carries it on.
             if (!m.s.compacting) pause_goal(m, "stopped with Esc");
+            // And a `/loop`, here rather than when the cancelled stream reports
+            // back: that report is stale after this teardown, and a turn
+            // cancelled inside a tool has no stream to send one.
+            m.ui.composer.disarm_loop();
             // Esc — full synchronous teardown.
             if (auto* a = active_ctx(m.s.phase); a && a->cancel) a->cancel->cancel();
 

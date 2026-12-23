@@ -4,6 +4,7 @@
 // only appends, "off" drops) or, mid-turn, on the next tool result.
 
 #include <chrono>
+#include <fstream>
 #include <optional>
 #include <string>
 #include <utility>
@@ -19,6 +20,8 @@
 #include "xibe/runtime/msg.hpp"
 #include "xibe/store/store.hpp"
 #include "xibe/tool/bg_jobs.hpp"
+#include "xibe/tool/registry.hpp"
+#include "xibe/tool/tool.hpp"
 
 using namespace xibe;
 namespace bg = xibe::tools::bg_jobs;
@@ -190,3 +193,177 @@ TEST_CASE("bg inbox: a report goes only to the reader that started the job") {
         CHECK(bg::take(cap, "subagent:x:1").empty());
     });
 }
+
+// ── Whose thread it lands in ───────────────────────────────────────────
+
+TEST_CASE("bg reducer: a job started in another thread reports there, not here") {
+    install_stub_deps();
+    auto m = idle_model("turn");
+    const auto before = m.d.current.messages.size();
+    m = send(std::move(m), Msg{BackgroundJobDone{"proc-1", kNotice, false, "t-other"}});
+    CHECK(m.s.is_idle());
+    CHECK(m.d.current.messages.size() == before);
+    REQUIRE(m.d.parked_agent_reports["t-other"].size() == 1);
+    CHECK(m.d.parked_agent_reports["t-other"][0] == kNotice);
+    // This thread's own job still arrives as before.
+    m = send(std::move(m), Msg{BackgroundJobDone{"proc-1", kNotice, false, "t-bg"}});
+    CHECK(any_user_has(m, kNotice));
+    // "off" parks nothing either.
+    auto off = send(idle_model("off"), Msg{BackgroundJobDone{"proc-1", kNotice, false, "t-other"}});
+    CHECK(off.d.parked_agent_reports.empty());
+}
+
+TEST_CASE("bg reducer: a job the user stopped is told to the model without a turn") {
+    install_stub_deps();
+    const auto said = bg::format_stopped("proc-1", "npm run dev");
+    CHECK(bg::is_user_stop(said));
+    CHECK_FALSE(bg::is_user_stop(kNotice));
+    // Output that merely quotes the phrase is still a normal exit.
+    CHECK_FALSE(bg::is_user_stop(bg::format_notice("proc-1", "x", 0, 0,
+                                                   "job (`y`) was stopped by the user. ")));
+    auto m = idle_model("turn");
+    m = send(std::move(m), Msg{BackgroundJobDone{"proc-1", said, false, "t-bg"}});
+    CHECK(m.s.is_idle());
+    CHECK(any_user_has(m, said));
+}
+
+// ── The list, against real processes ──────────────────────────────────
+
+TEST_CASE("bg name: what a person would call the command") {
+    using bg::job_name;
+    CHECK(job_name("npm run dev") == "npm run dev");
+    CHECK(job_name("cd /home/me/app && CI=1 timeout 60 npm test 2>&1 | tail -5") == "npm test");
+    CHECK(job_name("cd x && ninja -C build -k 20 xibe 2>&1 | grep -E 'error|FAILED'; echo END")
+          == "ninja -C build -k 20 xibe");
+    CHECK(job_name("/usr/bin/node ./server.js > /tmp/log 2>/dev/null &") == "node ./server.js");
+    CHECK(job_name("timeout -k 5 60 ./build/xibe_tests -tc='a && b'") == "xibe_tests -tc='a && b'");
+    CHECK(job_name("export A=1\npython3 -m http.server 8000") == "python3 -m http.server 8000");
+    CHECK(job_name("sudo -E nohup make -j") == "make -j");
+    // Nothing but stage-setting, or a loop: the line itself.
+    CHECK(job_name("sleep 60") == "sleep 60");
+    CHECK(job_name("sleep 3; echo no; exit 1") == "sleep 3; echo no; exit 1");
+    CHECK(job_name("while true; do date; done") == "while true; do date; done");
+    CHECK(job_name("  \n ").empty());
+    CHECK(job_name("echo 'unclosed") == "echo 'unclosed");
+}
+
+TEST_CASE("bg reducer: mid-turn, the user hears at once that a job ended") {
+    install_stub_deps();
+    const auto busy = [] {
+        auto m = idle_model("turn");
+        bg::Job j;
+        j.id = "proc-1"; j.command = "cd app && npm test 2>&1 | tail";
+        m = send(std::move(m), Msg{JobsChanged{{j}}});
+        m.s.phase = phase::ExecutingTool{phase::Active{}};
+        return m;
+    };
+    auto m = send(busy(), Msg{BackgroundJobDone{"proc-1", kNotice, false, "t-bg", 1}});
+    CHECK(m.s.status.find("npm test exited 1") != std::string::npos);
+    CHECK(m.d.pending_bg_notices.size() == 1);
+    m = send(busy(), Msg{BackgroundJobDone{"proc-1", kNotice, false, "t-bg", 0}});
+    CHECK(m.s.status.find("npm test finished") != std::string::npos);
+    m = send(busy(), Msg{BackgroundJobDone{"proc-1", bg::format_stopped("proc-1", "npm test"),
+                                           false, "t-bg", 143}});
+    CHECK(m.s.status == "Stopped npm test");
+}
+
+TEST_CASE("bg log tail: newest lines, clean, a redrawn line as it last looked") {
+    const auto l = bg::last_lines("one\n\n\x1b[32mtwo\x1b[0m\r\n10%\r50%\r99%\nend", 3);
+    const std::vector<std::string> want{"two", "99%", "end"};
+    CHECK(l == want);
+    CHECK(bg::last_lines("", 3).empty());
+    CHECK(bg::last_lines("\n\n", 3).empty());
+}
+
+#ifndef _WIN32
+namespace {
+
+std::string start_job(const maya::unlocked& cap, const std::string& command,
+                      const std::string& reader) {
+    tools::CallContext ctx;
+    ctx.reader       = reader;
+    ctx.conversation = "t-list";
+    auto r = tool::DynamicDispatch::execute(cap, "process_start",
+                                            nlohmann::json{{"command", command}}, ctx);
+    if (!r) MESSAGE("process_start failed: " << r.error().detail);
+    REQUIRE(r.has_value());
+    const auto at = r->text.find("proc-");
+    REQUIRE(at != std::string::npos);
+    return r->text.substr(at, r->text.find(' ', at) - at);
+}
+
+std::optional<bg::Job> listed(const maya::unlocked& cap, const std::string& id) {
+    for (auto& j : bg::jobs(cap)) if (j.id == id) return j;
+    return std::nullopt;
+}
+
+// The job once it has ended, waiting on the list itself.
+std::optional<bg::Job> ended(const maya::unlocked& cap, const std::string& id) {
+    std::uint64_t seen = 0;
+    for (int i = 0; i < 100; ++i) {
+        auto j = listed(cap, id);
+        if (!j || !j->running) return j;
+        seen = bg::wait_jobs_past(cap, seen, std::chrono::milliseconds{100});
+    }
+    return listed(cap, id);
+}
+
+}  // namespace
+
+TEST_CASE("bg list: the user sees a running job, reads it, and stops it") {
+    maya::thread_root([](const maya::unlocked& cap) {
+        const std::string reader = "test:user-stop";
+        const auto id = start_job(cap, "echo ready; exec sleep 30", reader);
+        auto j = listed(cap, id);
+        REQUIRE(j);
+        CHECK(j->running);
+        CHECK(j->command == "echo ready; exec sleep 30");
+        CHECK(j->conversation == "t-list");
+        REQUIRE_FALSE(j->log.empty());
+        std::ifstream f(j->log);
+        CHECK(f.good());
+
+        CHECK(bg::stop_by_user(cap, id));
+        CHECK_FALSE(bg::stop_by_user(cap, id));   // a second press does nothing
+        j = ended(cap, id);
+        REQUIRE(j);
+        CHECK_FALSE(j->running);
+        CHECK(j->by_user);
+        CHECK(j->tail.find("ready") != std::string::npos);
+        // The model hears it once, as the user's doing.
+        const auto got = bg::take(cap, reader);
+        REQUIRE(got.size() == 1);
+        CHECK(got[0].conversation == "t-list");
+        CHECK(bg::is_user_stop(bg::format_notice(got[0])));
+        CHECK(bg::take(cap, reader).empty());
+    });
+}
+
+TEST_CASE("bg list: a job that ends, or that the model stops, is listed as ended") {
+    maya::thread_root([](const maya::unlocked& cap) {
+        const std::string reader = "test:ends";
+        const auto fails = start_job(cap, "sleep 0.6; echo bad; exit 3", reader);
+        const auto held  = start_job(cap, "exec sleep 30", reader);
+        auto j = ended(cap, fails);
+        REQUIRE(j);
+        CHECK_FALSE(j->running);
+        CHECK_FALSE(j->by_user);
+        CHECK(j->code == 3);
+        const auto got = bg::take(cap, reader);
+        REQUIRE(got.size() == 1);
+        CHECK(got[0].conversation == "t-list");
+
+        tools::CallContext ctx;
+        ctx.reader = reader;
+        REQUIRE(tool::DynamicDispatch::execute(cap, "process_stop",
+                                               nlohmann::json{{"id", held}}, ctx).has_value());
+        j = ended(cap, held);
+        REQUIRE(j);
+        CHECK_FALSE(j->running);
+        CHECK_FALSE(j->by_user);
+        CHECK(j->stopped());                    // not a failure: the model stopped it
+        CHECK_FALSE(j->failed());
+        CHECK(bg::take(cap, reader).empty());   // the model saw that end itself
+    });
+}
+#endif

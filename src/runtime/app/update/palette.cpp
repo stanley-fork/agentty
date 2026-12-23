@@ -105,6 +105,7 @@ template <class T, class V>
         add(Command::OpenPlan,         emit<OpenTodoModal>());
         add(Command::OpenAgents,       emit<OpenAgents>());
         add(Command::MoveToBackground, emit<MoveToBackground>());
+        add(Command::StopLoop,         emit<ComposerToggleLoop>());
         add(Command::InspectToolOutputs, emit<OpenToolOutput>());
         add(Command::ReadThinking,     emit<OpenThinking>());
         add(Command::RunCodeBlock,     emit<OpenCodeBlocks>());

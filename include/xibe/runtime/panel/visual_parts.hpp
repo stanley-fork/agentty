@@ -473,7 +473,8 @@ static_assert(visual::parts_cover_all<SkillsSettings>);
 // is mixed in by program.hpp while the panel is open.
 inline auto visual_parts(const Agents& p) {
     return std::make_tuple(visual::ref(static_cast<const WithFrom&>(p)),
-                           visual::ref(p.selected), p.confirm_stop);
+                           visual::ref(p.selected), p.confirm_stop, p.expanded,
+                           visual::ref(p.logs));
 }
 static_assert(visual::parts_cover_all<Agents>);
 

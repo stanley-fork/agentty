@@ -5,6 +5,15 @@ All notable changes to xibe (called agentty up to 0.9.77). Versions follow [SemV
 ## [Unreleased]
 
 ### Added
+- **You can always see what runs in the background.** The composer names
+  it (`◆ npm run dev 12m · cargo watch 3m +1`), by the command itself, not
+  the `cd … && timeout … | tail` around it. Ctrl+D lists every command the
+  agent left running (a dev server, a long build, one you moved with
+  Ctrl+B) under the subagents, each with the last line it printed; Enter
+  shows more of its output, `x` twice stops it (the agent is told you did,
+  and no turn starts for it), and an ended one shows its exit code. When a
+  command ends while the agent is busy, a toast says so, and quitting with
+  one running names it and asks first.
 - **`/goal <objective>` keeps xibe working until it's done.** After each
   turn a cheap model reads the round's evidence (tool output, not the
   agent's claims) and answers done, continue with the next step, or
@@ -54,7 +63,22 @@ All notable changes to xibe (called agentty up to 0.9.77). Versions follow [SemV
   and `xibe run`. Anything that writes, builds, redirects to a file,
   changes directory or can't be parsed keeps its place in the order.
 
+### Changed
+- **Ctrl+B only moves work to the background.** It used to start Loop when
+  nothing was running, so the same key could send your message over and
+  over. Loop is now `/loop <message>`: it sends the message again after
+  every turn. Esc stops it, and **Stop looping** in Ctrl+K lets the current
+  turn finish first.
+
 ### Fixed
+- **Esc always ends a loop.** Pressing it while a loop waited to retry did
+  nothing, and the wait's timer could outlive the loop.
+- **A background command reports to the thread that started it.** If you had
+  switched threads when it ended, its result went into the open thread and
+  could start a turn there. It now waits for its own thread, like a
+  subagent's report.
+- **An unknown process id names what is really running.** The hint listed
+  every finished session as live.
 - **The end of a very long command output is the real end.** When a
   command printed several megabytes quickly, `shell` kept the first 8 MB,
   with gaps, and showed the model the last lines of that as the tail, so a

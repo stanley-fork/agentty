@@ -452,7 +452,7 @@ struct Composer::Config {
     std::size_t queued = 0;
 
     // LOOP mode: the host re-sends one armed message after every completed
-    // turn until the user toggles it off (xibe: ^B). Paints a ⟳ chip and
+    // turn until the user stops it (xibe: /loop, Esc). Paints a ⟳ chip and
     // tints the border, so a session auto-sending on the user's behalf can
     // never render as an idle one.
     bool        loop = false;

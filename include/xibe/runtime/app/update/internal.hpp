@@ -163,6 +163,8 @@ void restore_todo_from_thread(Model& m);
 // the transcript and waits. Used by the BackgroundJobDone arm and by
 // finalize_turn for notices held during a turn that had no tool result
 // left to carry them.
+// Jobs the user stopped (bg_jobs::is_user_stop) never start a turn by
+// themselves.
 [[nodiscard]] Cmd deliver_bg_notices_idle(Model& m, std::vector<std::string> notices);
 
 Cmd            submit_message(Model& m);

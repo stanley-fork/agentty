@@ -346,7 +346,20 @@ maya::Composer::Config composer_config(const Model& m) {
                               maya::anim_now() - longest->started);
         cfg.agents_color = queued_note ? warn : role_brand_alt;
     }
-    // LOOP (^B): armed → ⟳ chip + tinted border. `looping()` (not the raw
+    // Commands in the background (a dev server, a long build) share the chip,
+    // by name: "npm run dev 12m". The room is what the row's other parts (key
+    // hints, profile) usually leave; the widget drops a chip that doesn't fit,
+    // so on a narrow screen the names get short rather than vanish.
+    if (ui::panel::agents::running_jobs(m.d.jobs) > 0) {
+        const int cols = maya::have_render_context() ? maya::available_width() : 80;
+        const std::size_t taken = cfg.agents.size();
+        const std::size_t room  = static_cast<std::size_t>(std::clamp(cols - 52, 10, 64));
+        if (cfg.agents.empty()) cfg.agents_color = role_brand_alt;
+        else cfg.agents += ui::mark::sep;
+        cfg.agents += ui::panel::agents::jobs_chip(m.d.jobs, maya::anim_now(),
+                                                   room > taken + 8 ? room - taken : 8);
+    }
+    // LOOP (/loop): armed → ⟳ chip + tinted border. `looping()` (not the raw
     // flag) so an armed-but-empty payload can't paint a loop that will
     // never fire.
     cfg.loop            = m.ui.composer.looping();
@@ -387,6 +400,10 @@ maya::Composer::Config composer_config(const Model& m) {
     if (slash_menu_open(m)) {
         cfg.status = ui::pane::Keys{{{ui::mark::tab, "complete"}, {ui::mark::enter, "run"},
                                      {ui::mark::updown, "pick"}, {"esc", "hide"}}}.line();
+    }
+    // Looping: the box is locked, so say how to get it back.
+    else if (cfg.loop && !m.ui.agent_view) {
+        cfg.status = model_badge_config(m, "  esc stops the loop");
     }
     // TYPING MID-TURN: say what Enter will actually do.
     //

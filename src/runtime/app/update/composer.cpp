@@ -415,7 +415,8 @@ Cmd move_to_background(Model& m) {
     }
     // What you typed is what you wanted to say: it goes in with the
     // result, before the agent's next step, rather than after the turn.
-    if (!c.text.empty() || !c.attachments.empty()) {
+    // (Under a /loop the box shows the looped prompt, which isn't a draft.)
+    if (!c.looping() && (!c.text.empty() || !c.attachments.empty())) {
         ComposerState::QueuedMessage q;
         q.text        = std::exchange(c.text, {});
         q.attachments = std::exchange(c.attachments, {});
@@ -459,19 +460,21 @@ Cmd composer_update(Model& m, msg::ComposerMsg cm) {
     m.ui.composer.last_edit_ms = maya::anim::default_clock().now_ms();
 
     // ── LOOP mode makes the composer READ-ONLY ───────────────────────
-    // While ^B is armed the box DISPLAYS the prompt that is being re-sent
+    // While a /loop runs the box DISPLAYS the prompt that is being re-sent
     // every turn. That display must stay identical to loop_text, or the
     // user is reading one thing while xibe sends another — so every
     // mutating message is dropped rather than allowed to diverge it.
     //
     // ComposerToggleLoop is the deliberate exception: the way out has to
     // keep working from inside the locked state, or the mode is a trap.
+    // MoveToBackground is the other: it leaves the box alone.
     // (Cursor moves are harmless but pointless on a frozen buffer, and
     // dropping them keeps the rule one line instead of an allow-list that
     // rots.) Esc-to-cancel and every global chord live outside this
     // reducer and are unaffected.
     if (m.ui.composer.looping()
-        && !std::holds_alternative<ComposerToggleLoop>(cm)) {
+        && !std::holds_alternative<ComposerToggleLoop>(cm)
+        && !std::holds_alternative<MoveToBackground>(cm)) {
         return Cmd::none();
     }
     // ── Idle-lapse connection re-warm ──────────────────────────
@@ -656,26 +659,19 @@ Cmd composer_update(Model& m, msg::ComposerMsg cm) {
             // the non-destructive reading. Esc still cancels the turn itself.
             if (c.loop_armed) {
                 const int n = c.loop_iterations;
-                c.loop_armed = false;
-                c.loop_text.clear();
-                c.loop_attachments.clear();
-                c.loop_iterations = 0;
+                c.disarm_loop();
                 auto toast = set_status_toast(
                     m, n > 0 ? "loop off \xc2\xb7 " + std::to_string(n) + " sent"
                              : std::string{"loop off"});
                 return toast;
             }
-            // A shell or subagent is holding up the turn (#167): ^B is
-            // "background" here, as it is in ^D, with or without text in the
-            // box (what you typed goes in with it). One key, one meaning
-            // while you wait; Loop is for when nothing is running.
-            if (!ui::backgroundable(m).empty()) return move_to_background(m);
             // Arming needs something to repeat. An empty composer would arm a
             // loop with no payload — make that unrepresentable rather than
             // silently no-op later.
             if (c.text.empty()) {
                 auto toast = set_status_toast(
-                    m, "loop: type a message first");
+                    m, "/loop <message> sends it again after every turn, until you press esc",
+                    std::chrono::seconds{6});
                 return toast;
             }
             // Snapshot the payload, then submit it. The snapshot (not the

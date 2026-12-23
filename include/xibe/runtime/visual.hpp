@@ -277,6 +277,10 @@ constexpr void mix_any(H&& mix, const T& v) {
                          }) {
         mix(static_cast<std::uint64_t>(v.size()) + 0xC0ull);
         for (const auto& e : v) mix_any(mix, e);
+    } else if constexpr (requires { typename U::first_type; v.first; v.second; }) {
+        // std::pair (a map's entry): not an aggregate, both halves count.
+        mix_any(mix, v.first);
+        mix_any(mix, v.second);
     } else {
         static_assert(arity<T> <= 12,
                       "aggregate with more than 12 members hit the visual hash "

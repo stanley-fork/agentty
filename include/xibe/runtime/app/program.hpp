@@ -578,6 +578,11 @@ struct XibeApp {
                 mix(static_cast<std::uint64_t>(now_ms / 1000));
                 break;
             }
+        // A background command's clock there, in whole minutes.
+        for (const auto& j : m.d.jobs)
+            if (j.running)
+                mix(static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::minutes>(
+                    maya::anim_now() - j.started).count()) + 1);
 
         const bool fine_anim_live =
             m.s.active()                              // spinner / streaming caret

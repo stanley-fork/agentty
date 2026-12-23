@@ -7,6 +7,7 @@
 
 #include <chrono>
 #include <cstdint>
+#include <map>
 #include <optional>
 #include <string>
 #include <utility>
@@ -121,6 +122,13 @@ struct SubsKey {
     // A subagent is working: the composer's ◆ chip counts its time, so a
     // slow clock runs even when nothing else animates.
     bool agents_working = false;
+    // A command runs in the background: the chip shows its minutes, so a
+    // very slow clock runs. (A dev server is up all day; seconds would
+    // redraw an idle screen all day.)
+    bool jobs_running = false;
+    // The commands on show in the panel and their log files
+    // (cmd::job_logs_sub). Empty: none, or the panel is closed.
+    std::map<std::string, std::string> job_logs;
 
     [[nodiscard]] bool operator==(const SubsKey&) const = default;
 };

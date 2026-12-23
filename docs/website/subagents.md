@@ -104,6 +104,15 @@ A subagent doesn't have to hold up the conversation. Ask for work "in the backgr
 
 Background runs need somewhere for the report to go, so they are a TUI feature. In `xibe run` and over ACP a `background` call runs to the end first, as an ordinary subagent.
 
+## Background commands
+
+A command runs in the background when the agent starts it that way (`process_start`: a dev server, a watcher), when a `shell` call outlives its `timeout`, or when you press [[Ctrl+B]] on one that is holding up the turn. All three are the same thing afterwards. The composer always names what is running (`◆ npm run dev 12m · cargo watch 3m +1`), and [[Ctrl+D]] lists it all under the subagents:
+
+- **Watch them.** Each row shows how long the command has been running and the last line it printed. The selected one shows its newest output as it is written; [[Enter]] shows more. The full output is in the log file named there (up to 64 MiB). Looking doesn't take anything from the agent: it still reads the same output with `process_poll`.
+- **Stop one.** [[x]] twice stops it. The agent is told that you stopped it, and no turn starts for it.
+- **When it ends** its row shows the exit code, and the agent gets the code and the last 20 lines. If the agent is working, that rides its next step and a toast tells you at once; if it's idle, the **Background jobs** setting decides (start a turn, only post it, or say nothing). A command started in another thread reports there, when you open that thread.
+- **Limits.** At most 32 sessions at a time; the last 16 finished ones stay in the list. Commands end when xibe does, so quitting with one running asks first.
+
 ## Which model a subagent runs on
 
 The first of these that applies wins (the same order Claude Code and Zed use):

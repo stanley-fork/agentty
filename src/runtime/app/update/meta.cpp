@@ -1029,15 +1029,25 @@ Cmd meta_update(Model& m, msg::MetaMsg mm) {
             return Cmd::none();
         },
         [&](Quit) -> Cmd {
-            // Background agents die with the process. Quitting with one at
-            // work asks once: a second ^C within a few seconds quits.
-            if (const auto n = ui::panel::agents::running(m.d.agents, /*background_only=*/true);
-                n > 0 && m.now >= m.d.quit_armed_until) {
+            // Background agents and commands die with the process. Quitting
+            // with one at work asks once: a second ^C within a few seconds quits.
+            const auto n = ui::panel::agents::running(m.d.agents, /*background_only=*/true);
+            const auto c = ui::panel::agents::running_jobs(m.d.jobs);
+            if (n + c > 0 && m.now >= m.d.quit_armed_until) {
                 m.d.quit_armed_until = m.now + std::chrono::seconds{4};
+                std::string what;
+                if (n > 0) what = n == 1 ? "A subagent" : std::to_string(n) + " subagents";
+                if (c > 0) {
+                    if (n > 0) what += " and ";
+                    // One command is named: "npm run dev is still running".
+                    what += c == 1 ? ui::panel::agents::short_name(
+                                         *ui::panel::agents::ordered_jobs(m.d.jobs).front(), 32)
+                                   : std::to_string(c) + " commands";
+                }
                 return set_status_toast(m,
-                    (n == 1 ? std::string{"A subagent is"} : std::to_string(n) + " subagents are")
-                        + " still working in the background \xc2\xb7 ^C again to quit and stop "
-                        + (n == 1 ? "it" : "them"),
+                    what + (n + c == 1 ? " is" : " are")
+                        + " still running \xc2\xb7 ^C again to quit and stop "
+                        + (n + c == 1 ? "it" : "them"),
                     std::chrono::seconds{4});
             }
             // Trip the active turn's cancel token FIRST. If a stream (or a tool)

@@ -232,8 +232,8 @@ TEST_CASE("composer_edit") {
               m.ui.composer.text);
     }
 
-    // ── Loop mode (^B) ───────────────────────────────────────────────
-    // ARMING submits immediately (that's the point of ^B: "send this, and
+    // ── Loop mode (/loop) ────────────────────────────────────────────
+    // ARMING submits immediately (that's the point of it: "send this, and
     // keep sending it"), which needs the deps() seam — out of scope for this
     // pure-editing test. What IS pinned here is every transition the reducer
     // owns without touching the network: the empty-payload refusal, and the
@@ -243,7 +243,7 @@ TEST_CASE("composer_edit") {
         // never fire, so the state is refused rather than entered. (No submit
         // happens on this path, so no deps() are needed.)
         auto m = step(with_text("", 0), xibe::ComposerToggleLoop{});
-        check_edit("^B on an empty composer does not arm",
+        check_edit("a loop with no message does not arm",
                    !m.ui.composer.loop_armed, "armed with no payload");
         check_edit("empty arm leaves looping() false",
                    !m.ui.composer.looping(), "looping with no payload");
@@ -260,7 +260,7 @@ TEST_CASE("composer_edit") {
         check_edit("precondition: looping", m.ui.composer.looping(), "not looping");
 
         auto off = step(std::move(m), xibe::ComposerToggleLoop{});
-        check_edit("^B disarms", !off.ui.composer.loop_armed, "still armed");
+        check_edit("the toggle disarms", !off.ui.composer.loop_armed, "still armed");
         check_edit("disarm clears the snapshot",
                    off.ui.composer.loop_text.empty(), off.ui.composer.loop_text);
         check_edit("disarm resets the counter",
@@ -291,9 +291,9 @@ TEST_CASE("composer_edit") {
         check_edit("backspace is ignored while looping",
                    bsp.ui.composer.text == "run the tests", bsp.ui.composer.text);
 
-        // ...but ^B still works, or the mode would be a trap.
+        // ...but the way out still works, or the mode would be a trap.
         auto out = step(std::move(bsp), xibe::ComposerToggleLoop{});
-        check_edit("^B still disarms from inside the locked state",
+        check_edit("the toggle still disarms from inside the locked state",
                    !out.ui.composer.loop_armed, "still armed");
         check_edit("the text survives the unlock",
                    out.ui.composer.text == "run the tests", out.ui.composer.text);

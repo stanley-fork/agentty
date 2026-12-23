@@ -248,6 +248,13 @@ void clear_composer(Model& m) {
     using A = slash::Action;
     if (!e.takes_args && !args.empty())
         return set_status_toast(m, "/" + e.name + " takes no arguments");
+    if (e.action == A::Loop) {
+        // The rest of the line is the message, attachments and all.
+        m.ui.composer.text   = args;
+        m.ui.composer.cursor = static_cast<int>(args.size());
+        m.ui.composer.slash  = {};
+        return emit_msg(m, Msg{ComposerToggleLoop{}});
+    }
     clear_composer(m);
     switch (e.action) {
         case A::New:      return emit_msg(m, Msg{NewThread{}});
@@ -263,6 +270,7 @@ void clear_composer(Model& m) {
         case A::Background: return emit_msg(m, Msg{MoveToBackground{}});
         case A::Quit:     return emit_msg(m, Msg{Quit{}});
         case A::Goal:     return goal_command(m, args);
+        case A::Loop:     break;   // above: it keeps the composer
         case A::Rename:
             if (args.empty()) {
                 // No title: open the picker with the open thread's rename

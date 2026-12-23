@@ -9,6 +9,7 @@
 #include <atomic>
 #include <cstdint>
 #include <filesystem>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -373,6 +374,13 @@ struct LoopBreak {
 // Always on: watches the Agents registry (tools::agent_jobs) and posts an
 // AgentsChanged snapshot when it changes, at most ~8 per second.
 [[nodiscard]] Sub agents_sub();
+// Always on: posts JobsChanged when a background command starts or ends.
+[[nodiscard]] Sub jobs_list_sub();
+// While the panel is open: the newest output of these commands (id -> log
+// file), as it grows.
+[[nodiscard]] Sub job_logs_sub(std::map<std::string, std::string> files);
+// Stop a background command for the user (tools::bg_jobs::stop_by_user).
+[[nodiscard]] Cmd job_stop(std::string id);
 // While the user is inside agent `id`: its transcript, as it changes.
 [[nodiscard]] Sub agent_view_sub(std::string id);
 // The Agents panel's actions on one run (#156).

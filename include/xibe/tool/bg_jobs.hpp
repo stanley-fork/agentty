@@ -12,6 +12,10 @@
 // (process_stop, a poll that reported the exit, an immediate exit) is
 // forgotten and never reported.
 //
+// The same state keeps the LIST of jobs, running and recently ended, that
+// the ^D panel shows (jobs()), and lets the user stop one (stop_by_user).
+// What the model has seen doesn't matter there: a job is listed either way.
+//
 // Implemented in mcp_tools_bridge.cpp, next to the provider it serves.
 
 #include <algorithm>
@@ -27,7 +31,7 @@
 
 #include <maya/runtime.hpp>
 
-namespace mcp::tools { struct JobObserver; }
+#include "xibe/util/io.hpp"
 
 namespace xibe::tools::bg_jobs {
 
@@ -41,12 +45,13 @@ struct Done {
     // A background subagent's report, already written for the model. Set:
     // format_notice returns it as is (id is the run's "sa-…").
     std::string        notice;
-    // The thread that started a background subagent; empty otherwise.
+    // The thread that started it; empty when no thread did (`xibe run`,
+    // mcp-serve). The report waits for that thread if another is open.
     std::string        conversation;
+    // The user stopped it (stop_by_user): the model is told, but there is
+    // nothing for it to react to.
+    bool               by_user = false;
 };
-
-// The observer handed to mcp-cpp (HostServices::job_observer).
-[[nodiscard]] std::shared_ptr<::mcp::tools::JobObserver> make_observer();
 
 // Block until `reader` has a report (or `stop`), then take them all.
 [[nodiscard]] std::vector<Done> wait_take(const maya::unlocked& cap, std::stop_token stop,
@@ -70,6 +75,54 @@ void post(const maya::unlocked& cap, Done d);
 
 // Test seam: file a report as the observer would for an adopted job.
 void post_for_test(const maya::unlocked& cap, Done d);
+
+// ── The list the user sees (^D) ──────────────────────────────
+struct Job {
+    std::string        id;             // "proc-N"
+    std::string        command;
+    std::string        reader;         // who started it; empty: the main conversation
+    std::string        conversation;   // the thread it was started in
+    std::string        log;            // its full output on disk; may be empty
+    std::chrono::steady_clock::time_point started{};
+    std::chrono::steady_clock::time_point ended{};
+    bool               running = true;
+    bool               by_user = false;   // the user stopped it
+    // The model stopped it, or saw it end: it needs no telling.
+    bool               let_go = false;
+    std::optional<int> code;              // set once ended, when known
+    std::string        tail;              // newest output, once ended
+    friend bool operator==(const Job&, const Job&) = default;
+
+    // Ended because someone stopped it (a signal, 128+N), not by itself.
+    [[nodiscard]] bool stopped() const {
+        return !running && (by_user || (let_go && code.value_or(0) >= 128));
+    }
+    [[nodiscard]] bool failed() const { return !running && !stopped() && code.value_or(0) != 0; }
+};
+// What a person calls the command: "cd app && CI=1 timeout 60 npm test 2>&1 |
+// tail" is "npm test". One line; never empty for a non-blank command.
+[[nodiscard]] std::string job_name(std::string_view command);
+
+// Ended jobs kept in the list; the oldest go first.
+inline constexpr std::size_t kKeepEnded = 16;
+
+// Every job of this process, oldest first.
+[[nodiscard]] std::vector<Job> jobs(const maya::unlocked& cap);
+// Block until the list's revision passes `since` or `d` elapses. Returns
+// the revision seen.
+[[nodiscard]] std::uint64_t wait_jobs_past(const maya::unlocked& cap, std::uint64_t since,
+                                           std::chrono::milliseconds d);
+// Stop a running job for the user and tell whoever started it. False when it
+// isn't running (it ended, or the model stopped it first).
+bool stop_by_user(const maya::unlocked& cap, const std::string& id);
+// Mark a job as the user's to stop; the entry as it was. nullopt: not running.
+[[nodiscard]] std::optional<Job> claim_stop(const maya::unlocked& cap, const std::string& id);
+// The newest lines of a job's log, controls stripped and a redrawn line (\r)
+// as it last looked. Reads the file, never the session: what the model has
+// yet to poll stays its own.
+[[nodiscard]] std::vector<std::string> log_tail(Io, const std::string& path, std::size_t lines);
+// The same for output already in hand (Job::tail).
+[[nodiscard]] std::vector<std::string> last_lines(std::string_view raw, std::size_t lines);
 
 // ── The notice the model reads (pure) ─────────────────────────────────
 inline constexpr std::size_t kNoticeMaxBytes = 2048;
@@ -137,8 +190,26 @@ namespace detail {
     return out;
 }
 
+// The user pressed stop: said once, with nothing to fix or restart.
+[[nodiscard]] inline std::string format_stopped(std::string_view id, std::string_view command) {
+    std::string cmd{command.substr(0, detail::utf8_floor(command, 200))};
+    if (cmd.size() < command.size()) cmd += "\xe2\x80\xa6";
+    for (auto& c : cmd) if (c == '\n' || c == '\r') c = ' ';
+    return "[background] job " + std::string{id} + " (`" + cmd
+         + "`) was stopped by the user. Its session is gone. Don't start it again "
+           "unless they ask.";
+}
+
+// Is this format_stopped's notice? It is news for the model, not a reason to
+// start a turn, however long the notice waited before it was delivered.
+[[nodiscard]] inline bool is_user_stop(std::string_view notice) {
+    return notice.starts_with("[background] job ")
+        && notice.substr(0, notice.find('\n')).contains("`) was stopped by the user. ");
+}
+
 [[nodiscard]] inline std::string format_notice(const Done& d) {
     if (!d.notice.empty()) return d.notice;
+    if (d.by_user) return format_stopped(d.id, d.command);
     return format_notice(d.id, d.command, d.code, d.elapsed_ms, d.tail);
 }
 

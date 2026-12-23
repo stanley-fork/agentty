@@ -52,6 +52,7 @@
 // fields: assigning pick::Closed{} destroyed the payload too.)
 
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -306,9 +307,13 @@ struct SkillsSettings : WithFrom {
 // cursor is the selected run's ID, not a row: the list re-sorts as runs
 // start and end, and the selection must stay on the agent you picked.
 // `confirm_stop` arms ^X.
+// Background commands ("proc-N") are rows too; `logs` is their newest output,
+// read from the log files while the panel is open. `expanded`: show more of it.
 struct Agents : WithFrom {
     std::string selected;
     bool        confirm_stop = false;
+    bool        expanded = false;
+    std::map<std::string, std::vector<std::string>> logs;
 };
 
 using Variant = std::variant<

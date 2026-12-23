@@ -47,6 +47,7 @@
 #include "xibe/rag/embed_backend.hpp"    // Env::embed_defaults
 #include "xibe/io/clipboard.hpp"         // ClipboardWalk
 #include "xibe/tool/agent_jobs.hpp"      // Domain::agents (#156)
+#include "xibe/tool/bg_jobs.hpp"         // Domain::jobs
 
 namespace xibe {
 
@@ -154,10 +155,10 @@ struct ComposerState {
     /// second Enter meanwhile doesn't start another.
     bool slash_pending = false;
 
-    /// ── Loop mode (^B) ───────────────────────────────────────────
+    /// ── Loop mode (/loop) ────────────────────────────────────────
     /// When armed, the message that armed it is RE-SENT automatically
-    /// every time the agent finishes a turn, until the user toggles it
-    /// off (^B again, or Esc). This is the "keep hammering on this
+    /// every time the agent finishes a turn, until the user stops it
+    /// (Esc). This is the "keep hammering on this
     /// prompt" workflow — iterate on a refactor, re-run a failing test,
     /// poll until something converges — without retyping or holding
     /// Enter.
@@ -203,7 +204,7 @@ struct ComposerState {
     }
 
     /// Stop the loop and forget what it was repeating. Called on cancel
-    /// and by the ^B toggle. Idempotent.
+    /// (Esc). Idempotent.
     void disarm_loop() noexcept {
         loop_armed = false;
         loop_text.clear();
@@ -467,6 +468,9 @@ struct Model {
         // `agents_rev` bumps on every snapshot. Not persisted.
         std::vector<tools::agent_jobs::Info> agents;
         std::uint64_t                    agents_rev = 0;
+        // Background commands as the UI last saw them (JobsChanged), for the
+        // same panel and chip. Bumps `agents_rev` too. Not persisted.
+        std::vector<tools::bg_jobs::Job> jobs;
         // A Quit while background agents run arms this; a second Quit
         // before it quits (update/meta.cpp).
         std::chrono::steady_clock::time_point quit_armed_until{};

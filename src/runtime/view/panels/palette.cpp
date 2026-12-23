@@ -164,6 +164,7 @@ PaletteContext palette_context(const Model& m) {
         return false;
     }();
     ctx.can_background      = !ui::backgroundable(m).empty();
+    ctx.looping             = m.ui.composer.looping();
     return ctx;
 }
 

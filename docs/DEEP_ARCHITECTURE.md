@@ -887,7 +887,7 @@ Headers carry types and inline logic; `src/` carries heavier implementations.
 
 ## 19. Loop Mode — Repeat Until You Stop It
 
-**Shipped in v0.7.0.** Press `^B` to arm a message — agentty re-sends it after **every completed turn** until you press `^B` again.
+**Shipped in v0.7.0.** `/loop <message>` arms a message — xibe re-sends it after **every completed turn** until you press `Esc`.
 
 ### The Shape
 

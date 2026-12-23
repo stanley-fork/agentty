@@ -70,10 +70,10 @@ struct ComposerOpenEditor {};
 struct ComposerEditorDone {
     std::expected<std::string, std::string> result;
 };
-// ^B — arm/disarm LOOP mode: re-send the armed message automatically after
-// every completed turn until toggled off. Arming snapshots the composer's
+// /loop — arm/disarm LOOP mode: re-send the armed message automatically after
+// every completed turn until stopped (Esc). Arming snapshots the composer's
 // current text+attachments (see ComposerState::loop_text) and submits it
-// immediately, so ^B reads as "send this, and keep sending it".
+// immediately, so it reads as "send this, and keep sending it".
 struct ComposerToggleLoop {};
 struct ComposerCursorLeft {};
 struct ComposerCursorRight {};
@@ -499,8 +499,10 @@ struct BackgroundJobDone {
     // A background subagent's report ("sa-…"): long, so it never rides a
     // tool result; it waits for the turn to end, then goes in on its own.
     bool agent = false;
-    // The thread that started it (agent reports only); empty: the open one.
+    // The thread that started it; empty: the open one.
     std::string conversation;
+    // A command's exit code, when known (for the toast).
+    std::optional<int> code = std::nullopt;
 };
 
 // ── Tool execution (local) ───────────────────────────────────────────────
@@ -936,6 +938,11 @@ struct AgentsSend {};
 struct AgentsStop {};
 struct AgentsBackground {};
 struct AgentsChanged { std::vector<tools::agent_jobs::Info> agents; };
+// The background commands' list changed ("jobs/watch" stream).
+struct JobsChanged { std::vector<tools::bg_jobs::Job> jobs; };
+// The newest output of the commands in the panel, by id ("jobs/logs/…"
+// stream, only while it is open).
+struct JobLogs { std::map<std::string, std::vector<std::string>> lines; };
 // Go inside an agent: the screen shows its conversation, the composer talks
 // to it. CloseAgentView steps back out one level (Esc).
 struct OpenAgentView { std::string id; };
@@ -1800,6 +1807,7 @@ using TodoMsg = std::variant<
 
 using AgentsMsg = std::variant<
     OpenAgents, CloseAgents, AgentsMove, AgentsSend, AgentsStop, AgentsBackground, AgentsChanged,
+    JobsChanged, JobLogs,
     OpenAgentView, CloseAgentView, AgentViewScroll, AgentTranscript, AgentResumeFailed>;
 
 using LoginMsg = std::variant<
