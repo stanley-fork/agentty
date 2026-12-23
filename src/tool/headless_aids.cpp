@@ -122,14 +122,40 @@ bool says_unfinished(std::string_view answer) {
     return false;
 }
 
+bool says_unverified(std::string_view answer) {
+    std::string s;
+    s.reserve(answer.size());
+    for (char c : answer) s += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    for (std::size_t p; (p = s.find("\xe2\x80\x99")) != std::string::npos;) s.replace(p, 3, "'");
+    static constexpr std::string_view kPhrases[] = {
+        "unverified", "could not verify", "couldn't verify", "could not confirm",
+        "couldn't confirm", "unable to verify", "unable to confirm", "cannot verify",
+        "can't verify", "cannot confirm", "can't confirm", "is not verified",
+        "are not verified", "not been verified", "have not verified", "haven't verified",
+        "did not verify", "didn't verify", "could not test", "couldn't test",
+    };
+    for (auto p : kPhrases)
+        if (s.find(p) != std::string::npos) return true;
+    return false;
+}
+
 bool worth_persisting(std::chrono::seconds left, std::chrono::seconds wall) {
     return left >= std::chrono::minutes(5) && left * 4 >= wall;
 }
 
-std::string persist_note(std::chrono::seconds left, std::chrono::seconds wall) {
-    return "[xibe] Your message says the task is not done, and about "
-         + std::to_string(left.count() / 60) + " of " + std::to_string(wall.count() / 60)
-         + " minutes are left. Don't stop while time remains: an unfinished result scores the "
+std::string persist_note(std::chrono::seconds left, std::chrono::seconds wall, bool unverified) {
+    const std::string clock = "about " + std::to_string(left.count() / 60) + " of "
+                            + std::to_string(wall.count() / 60) + " minutes are left";
+    if (unverified)
+        return "[xibe] Your message says the result is not verified, and " + clock
+             + ". An unchecked guess often scores zero. Find a way to check it now: run it on "
+               "the task's own example, build an expected answer a second, independent way "
+               "(another tool, library or a brute-force version), or test the property the "
+               "task states; question any assumption you made (a base address, a format, a "
+               "unit). Fix what the check shows. If it truly cannot be checked here, write your "
+               "final message again.";
+    return "[xibe] Your message says the task is not done, and " + clock
+         + ". Don't stop while time remains: an unfinished result scores the "
            "same as no attempt. Step back: list what you tried and why each failed, then take a "
            "different approach (another algorithm, tool or decomposition; reread the files you "
            "were given for hints; use what is known about this kind of problem). A long job is "

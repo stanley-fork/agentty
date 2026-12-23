@@ -35,7 +35,8 @@ All notable changes to xibe (called agentty up to 0.9.77). Versions follow [SemV
   holds beyond the example, inputs left as they were) and one more chance to
   fix what's missing. A run that says it gave up ("the task is not
   complete") with at least 5 minutes and a quarter of its clock left is
-  sent back to try a different approach, up to three times.
+  sent back to try a different approach, up to three times; one that stops
+  on a result it says it couldn't check is sent back once to find a check.
   `XIBE_RUN_PROBE=0`, `XIBE_RUN_REVIEW=0` and `XIBE_RUN_PERSIST=0` turn
   these off.
 

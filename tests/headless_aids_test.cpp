@@ -111,6 +111,19 @@ TEST_CASE("give-up gate: only with 5 minutes and a quarter of the clock left") {
     const auto note = hl::persist_note(23min, 30min);
     CHECK(note.find("about 23 of 30 minutes") != std::string::npos);
     CHECK(note.find("different approach") != std::string::npos);
+    const auto check = hl::persist_note(14min, 15min, true);
+    CHECK(check.find("not verified, and about 14 of 15 minutes") != std::string::npos);
+    CHECK(check.find("independent way") != std::string::npos);
+}
+
+TEST_CASE("unverified detection: a guess it never checked, not an honest caveat-free report") {
+    CHECK(hl::says_unverified("I wrote `/app/extract.js`, but I could not confirm its values "
+                              "match the reference, so the first success criterion is "
+                              "unverified."));
+    CHECK(hl::says_unverified("I couldn\xe2\x80\x99t verify the output against a real run."));
+    CHECK_FALSE(hl::says_unverified("Verified: `pytest -q` passes 14 tests and the output "
+                                    "matches expected.csv byte for byte."));
+    CHECK_FALSE(hl::says_unverified("Fixed the parser; all 12 tests pass."));
 }
 
 TEST_CASE("environment probe: lists the cwd, tools and machine without spawning") {

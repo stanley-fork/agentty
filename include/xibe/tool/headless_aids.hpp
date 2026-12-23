@@ -59,8 +59,15 @@ private:
 // three quarters of their time left; the loop sends them back to work.
 [[nodiscard]] bool says_unfinished(std::string_view answer);
 
-// The note for a run that gave up with `left` of `wall` still to go.
-[[nodiscard]] std::string persist_note(std::chrono::seconds left, std::chrono::seconds wall);
+// Does it say the result was never checked ("I could not confirm its values
+// match", "unverified")? A run wrote a guess like that at 36 s of 15 minutes
+// and stopped; the loop sends it back to find a check.
+[[nodiscard]] bool says_unverified(std::string_view answer);
+
+// The note for a run that gave up (or, with `unverified`, stopped on an
+// unchecked result) with `left` of `wall` still to go.
+[[nodiscard]] std::string persist_note(std::chrono::seconds left, std::chrono::seconds wall,
+                                       bool unverified = false);
 
 // Whether that much time is still worth sending it back for: at least 5
 // minutes and a quarter of the clock.

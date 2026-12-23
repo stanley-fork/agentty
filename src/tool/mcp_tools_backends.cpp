@@ -3087,6 +3087,7 @@ public:
             const char* e = std::getenv("XIBE_RUN_PERSIST");
             return e && e[0] == '0' ? 3 : 0;
         }();
+        bool unverified_sent = false;
         bool review_gated = [] {
             const char* e = std::getenv("XIBE_RUN_REVIEW");
             return e && e[0] == '0';
@@ -4078,9 +4079,15 @@ public:
                 // Terminal-Bench runs stopped like this with 3/4 of the time
                 // unused ("The task is not complete. I did not recover the
                 // key" at 6 of 30 minutes); an unfinished task scores zero.
+                // One that stops on a result it says it never checked goes
+                // back too, to find a check (extract-elf: a guessed load base,
+                // "could not confirm", at 36 s of 15 minutes).
+                const bool unfinished = headless_top && tools::headless::says_unfinished(asst.text);
+                const bool unverified = headless_top && !unfinished && !unverified_sent
+                                     && tools::headless::says_unverified(asst.text);
                 if (headless_top && persists < 3 && !wrapup_nudged && turns < max_turns
                     && !ctx.cancelled() && !run_reg.cancelled()
-                    && tools::headless::says_unfinished(asst.text)) {
+                    && (unfinished || unverified)) {
                     const auto now_t = std::chrono::steady_clock::now();
                     const auto left = std::chrono::duration_cast<std::chrono::seconds>(
                         run_deadline - now_t);
@@ -4088,9 +4095,10 @@ public:
                         std::chrono::duration_cast<std::chrono::seconds>(max_wall_clock);
                     if (tools::headless::worth_persisting(left, wall_s)) {
                         ++persists;
+                        unverified_sent = unverified_sent || unverified;
                         Message note;
                         note.role = Role::User;
-                        note.text = tools::headless::persist_note(left, wall_s);
+                        note.text = tools::headless::persist_note(left, wall_s, unverified);
                         thread.messages.push_back(std::move(note));
                         continue;
                     }
