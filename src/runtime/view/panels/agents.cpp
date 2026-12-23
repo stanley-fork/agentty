@@ -257,7 +257,7 @@ void agent_detail(std::vector<Element>& out, const Info& a, std::chrono::steady_
             out.push_back(pane::ChildOutput{.text = line});
         // What happens next, said where the question is asked.
         if (a.background && a.parent.empty())
-            out.push_back(pane::Help{"The conversation carries on. Its report is posted in the thread when it finishes."});
+            out.push_back(pane::Help{"The conversation carries on. Its report is posted when it finishes."});
     } else {
         const auto took = elapsed(a.ended - a.started);
         using K = pane::Status::Kind;
@@ -366,8 +366,8 @@ void job_detail(std::vector<Element>& out, const Model& m, const pa::Job& j,
     if (j.running && j.reader.empty()
         && (j.conversation.empty() || j.conversation == m.d.current.id.value))
         out.push_back(pane::Help{m.d.persisted.background_notify == "off"
-            ? "The conversation carries on. The agent checks on it itself (Settings: Background commands)."
-            : "The conversation carries on. Its result is posted in the thread when it ends."});
+            ? "The conversation carries on. The agent checks on it itself."
+            : "The conversation carries on. Its result is posted when it ends."});
 }
 
 std::string_view section_title(pa::Section s) {

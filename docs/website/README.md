@@ -65,6 +65,11 @@ blockquote, hr) **plus** these site extensions:
 - **Directives** for the few pieces of dynamic UI that can't be prose:
   - `:::release-table` on its own line → the per-platform download table
     (name/size/sha256), rendered from the live release data.
+  - `:::clip <id>` on its own line → that recording of the real xibe, shown in
+    the page with its title and caption and playing in place (the site repo's
+    `scripts/demo-clips.mjs` defines the clips; `RECORDINGS.md` there says how
+    to add one). `[text](clip:<id>)` plays the same clip on hover instead. A
+    clip that isn't recorded renders nothing.
 
 ## Internal links
 

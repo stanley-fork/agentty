@@ -92,6 +92,8 @@ A project agent's `model` and `effort` apply only once you have approved that fi
 
 A subagent doesn't have to hold up the conversation. Ask for work "in the background" and the agent starts it with `task(background: true)`: the call returns at once (its card is marked `↗ Started in the background as sa-…`), the agent keeps talking with you, and the report arrives in the thread as a card marked **↙ BACKGROUND Agent finished** when the subagent finishes. The agent then reads it and carries on, the same way it reacts to a finished background command. [Background work](/docs/background) has the whole picture for both kinds; this section is what is particular to subagents.
 
+:::clip background-subagent
+
 - **Go inside one.** A subagent is xibe running inside xibe. [[Ctrl+D]] lists every subagent this session started, as a tree (a subagent's own subagents sit under it), grouped by whether the turn is waiting on it, it runs in the background, or it has finished, with what the selected one is doing right now. [[Enter]] takes you inside it: its conversation opens in a window over the transcript, with the same cards as the main thread (its task, its replies, its tool calls). The main conversation carries on underneath and your terminal's scrollback stays its own. The window covers the composer too, its title shows where you are, and [[↑]]/[[↓]] scroll it. Start typing and the composer comes back to talk to it: it reads your message before its next step, even if it was about to finish. [[Esc]] steps back out one level and leaves it running.
 - **Carry one on.** Inside a subagent that has finished, write to it: it picks up where it left off, in the background, and its new report arrives in the thread like any other.
 - **Move one to the background.** A subagent that is holding up the turn can be sent to the background with [[b]] on its row in [[Ctrl+D]], with [[Ctrl+B]] from inside it, or with [[Ctrl+B]] on the main screen (which moves everything the turn is waiting on, a long shell command included, see [Move running work to the background](/docs/keybindings#move-running-work-to-the-background)). The turn carries on, and the report arrives later like any other.
@@ -107,6 +109,8 @@ Background runs need somewhere for the report to go, so they are a TUI feature. 
 ## Background commands
 
 A command runs in the background when the agent starts it that way (`process_start`: a dev server, a watcher), when a `shell` call outlives its `timeout`, or when you press [[Ctrl+B]] on one that is holding up the turn. All three are the same thing afterwards, and its card says which it was (`↗ Not done after 2m · in the background as proc-2`). The composer always names what is running (`↗ npm run dev 12m · cargo watch 3m +1 ^D`), and [[Ctrl+D]] lists it with the subagents, each row starting with `$`. [Background work](/docs/background) has the whole picture; the details:
+
+:::clip background-panel
 
 - **Watch them.** Each row shows how long the command has been running and the last line it printed. The selected one shows its newest output as it is written; [[Enter]] opens all of it in the output viewer, live, with scroll and search ([[Ctrl+O]] lists it too). A log longer than 256 KB says how much came before and names the file (up to 64 MiB). Looking doesn't take anything from the agent: it still reads the same output with `process_poll`.
 - **Stop one.** [[x]] twice stops it. The agent is told that you stopped it, and no turn starts for it.

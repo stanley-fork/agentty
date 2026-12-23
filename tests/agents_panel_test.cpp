@@ -178,7 +178,7 @@ TEST_CASE("agents panel: rows, detail, message box") {
     CHECK(f.find("FINISHED") < f.find("reviewer"));
     CHECK(has(f, "explorer"));
     CHECK(has(f, "Map the auth flow"));
-    CHECK(has(f, "Its report is posted in the thread when it finishes"));   // what happens next
+    CHECK(has(f, "Its report is posted when it finishes"));   // what happens next
     CHECK(has(f, "1 queued"));
     CHECK(has(f, "turn 7/64"));
     CHECK(has(f, "claude-sonnet-4-5"));
@@ -737,7 +737,7 @@ TEST_CASE("background panel: commands sit under the agents, with their output") 
     CHECK_FALSE(has(f, "THE TURN IS WAITING ON"));       // nothing holds the turn up
     CHECK(has(f, "$ npm test   exit 1   FAIL login"));   // "$": a command, not an agent
     CHECK(has(f, "$ npm run dev   listening on :5173"));   // its row says how it's doing
-    CHECK(has(f, "Its result is posted in the thread when it ends"));
+    CHECK(has(f, "Its result is posted when it ends"));
     CHECK(has(f, "exit 1"));
     CHECK(has(f, "x stop"));
     CHECK_FALSE(has(f, "go inside"));

@@ -135,6 +135,8 @@ Windows Terminal uses [[Alt+Enter]] for full screen by default. To steer (or ins
 
 When the agent is waiting on a long shell command (a build, a test suite) or a subagent and you want it to get on with something else, press [[Ctrl+B]]. The work keeps running, but the turn stops waiting for it:
 
+:::clip background-move
+
 - **A shell command** moves to the background, the same as when its `timeout` runs out. Its card says `↗ You moved it to the background as proc-2`. The agent gets the output so far, can check it with `process_poll`, and is told the exit code and last output when it ends.
 - **A subagent** moves to the background, the same as [[b]] in [[Ctrl+D]]. Its report arrives in the thread when it finishes.
 - **Messages you already sent go in right away.** Anything you queued with [[Enter]] was waiting behind the same work, so the agent reads it next.
@@ -205,7 +207,9 @@ Background commands are in the list too, pinned on top with a `● LIVE` badge w
 
 The thinking reader ([[Ctrl+U]]) uses the same keys; [[Ctrl+U]] closes it.
 
-## Agents ([[Ctrl+D]])
+## Background ([[Ctrl+D]])
+
+[Background work](/docs/background) shows it in use.
 
 | Key | Action |
 |---|---|
