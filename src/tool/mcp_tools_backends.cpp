@@ -1185,6 +1185,9 @@ struct RunStats {
     // then on every request gets the model's whole output limit.
     bool thought_cutoff = false;
     bool more_room = false;
+    // Answering the completion review: a pass over work already checked, so
+    // it thinks at low effort until it finds something to fix.
+    bool light_review = false;
     // The top-level `xibe run`: a headless worker, not a parent's subagent
     // (its own prompt, prefill::headless_prompt).
     bool headless = false;
@@ -1647,7 +1650,12 @@ provider::StreamResult run_one_completion(Thread& thread,
     // what the routed model takes; visible so --events can show it.
     if (stats && stats->effort) {
         const auto caps = resolved_caps(req.model);
-        req.effort = std::string(effort_wire_for(*stats->effort, caps));
+        // Only where a turn can carry its own effort: changing the top-level
+        // one would drop the whole prompt cache.
+        const bool light = stats->light_review && *stats->effort > Effort::Low
+                        && provider::active().kind == provider::Kind::Anthropic
+                        && caps.supports_effort_per_message();
+        req.effort = std::string(effort_wire_for(light ? Effort::Low : *stats->effort, caps));
         req.show_reasoning = !req.effort.empty();
         req.no_reasoning   = *stats->effort == Effort::None;
         req.reasoning_off  = caps.reasoning_off;
@@ -3093,6 +3101,7 @@ public:
             return e && e[0] == '0';
         }();
         std::string review_draft;
+        bool review_edited = false;
         bool doomed = false;
         // Why the loop guard stopped the run, for the report and the status:
         // a model re-running a call that already works is a model that is
@@ -3454,6 +3463,23 @@ public:
                     (void)compact_run("context nearly full");
                 }
             }
+
+            // The review edited a file or a check failed: there is something
+            // to fix, and that gets the run's own effort back. After an edit
+            // the message it was confirming is out of date too.
+            if (review_gated && (!review_draft.empty() || (stats && stats->light_review)))
+                for (auto it = thread.messages.rbegin();
+                     it != thread.messages.rend() && it->role == Role::Assistant; ++it)
+                    for (const auto& tc : it->tool_calls) {
+                        const auto* sp = tools::spec::lookup(tc.name.value);
+                        const auto eff = sp ? sp->effects : tools::EffectSet{};
+                        if (!tools::headless::review_found_work(tc.is_failed(), eff)) continue;
+                        if (stats) stats->light_review = false;
+                        if (!tc.is_failed()) {
+                            review_draft.clear();
+                            review_edited = true;
+                        }
+                    }
 
             SearchScope round_scope;
             provider::StreamResult stream_result =
@@ -4129,6 +4155,7 @@ public:
                     if (acted) {
                         review_gated = true;
                         review_draft = thread.messages.back().text;
+                        if (stats) stats->light_review = true;
                         Message note;
                         note.role = Role::User;
                         note.text = tools::headless::completion_review(sreq.prompt);
@@ -4139,8 +4166,22 @@ public:
                 // The review came back as a bare CONFIRMED: the message it
                 // confirmed is the report (the review used to have the model
                 // write it again, a third of the wall on a 20 s task).
-                if (!review_draft.empty() && tools::headless::confirms_review(thread.messages.back().text))
-                    thread.messages.back().text = std::exchange(review_draft, {});
+                if (tools::headless::confirms_review(thread.messages.back().text)) {
+                    if (!review_draft.empty()) {
+                        thread.messages.back().text = std::exchange(review_draft, {});
+                    } else if (std::exchange(review_edited, false) && turns < max_turns
+                               && !ctx.cancelled() && !run_reg.cancelled()) {
+                        // It edited files and still answered in one word:
+                        // the report has to say what it changed.
+                        Message note;
+                        note.role = Role::User;
+                        note.text = "[xibe] You changed files during that check, so your earlier "
+                                    "message is out of date. Write the final message in full now: "
+                                    "what you changed and how you verified it. No tool calls.";
+                        thread.messages.push_back(std::move(note));
+                        continue;
+                    }
+                }
                 break;   // final text answer (or nothing left to do)
             }
         }

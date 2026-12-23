@@ -15,6 +15,7 @@
 #include "agtest.hpp"
 
 #include "xibe/tool/headless_aids.hpp"
+#include "xibe/tool/spec.hpp"
 
 namespace hl = xibe::tools::headless;
 using V = hl::RepeatGuard::Verdict;
@@ -93,6 +94,21 @@ TEST_CASE("completion review: carries the task and the checklist") {
     CHECK(note.find("by running it") != std::string::npos);
     CHECK(note.find("build output you made in the task's directories") != std::string::npos);
     CHECK(note.find("reply with only the word CONFIRMED") != std::string::npos);
+}
+
+TEST_CASE("completion review: an edit or a failed check means there is work") {
+    using xibe::tools::Effect;
+    using xibe::tools::EffectSet;
+    auto effects = [](std::string_view tool) {
+        const auto* sp = xibe::tools::spec::lookup(tool);
+        REQUIRE(sp);
+        return sp->effects;
+    };
+    CHECK_FALSE(hl::review_found_work(false, effects("read")));
+    CHECK_FALSE(hl::review_found_work(false, effects("shell")));
+    CHECK(hl::review_found_work(true, effects("shell")));
+    CHECK(hl::review_found_work(false, effects("edit")));
+    CHECK(hl::review_found_work(false, effects("write")));
 }
 
 TEST_CASE("completion review: a bare CONFIRMED keeps the earlier message") {

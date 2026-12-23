@@ -21,6 +21,9 @@ export XIBE_HOME="$S/home" XIBE_NO_PREWARM=1
 mkdir -p "$XIBE_HOME" "$S/ws/.git"
 printf '{"provider":"127.0.0.1:%s","model_id":"o4-mini"}\n' "$(cat "$S/port")" > "$XIBE_HOME/settings.json"
 unset ANTHROPIC_API_KEY CLAUDE_CODE_OAUTH_TOKEN OPENAI_API_KEY XIBE_THREADS_DIR XIBE_EVENTS
+# The fake server reads its script from the prompt; the probe appended to it
+# and the review's extra turns would garble that. The review has its own checks.
+export XIBE_RUN_PROBE=0 XIBE_RUN_REVIEW=0
 cd "$S/ws" || exit 1
 
 fails=0
@@ -36,6 +39,14 @@ check "plain: stdout is only the answer" "$out" "hello from fake"
 # piped input with a prompt
 out=$(echo "some data" | "$A" run "summarize" 2>/dev/null); rc=$?
 check "pipe: exit 0" "$rc" 0
+
+# the review before finishing: CONFIRMED keeps the report it confirms, but
+# not one that an edit made during the review put out of date
+out=$(XIBE_RUN_REVIEW=1 "$A" run "REVIEWOK" 2>/dev/null)
+check "review: CONFIRMED keeps the report" "$out" "rev.txt says one"
+out=$(XIBE_RUN_REVIEW=1 "$A" run "REVIEWFIX" 2>/dev/null)
+check "review: an edit during it gets a new report" "$out" "rev.txt says two"
+rm -f rev.txt
 
 # a tool call then an answer, with --json
 out=$("$A" run --json "please write a file" 2>/dev/null); rc=$?

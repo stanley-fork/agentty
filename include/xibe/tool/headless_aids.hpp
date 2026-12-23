@@ -19,6 +19,8 @@
 #include <string>
 #include <string_view>
 
+#include "xibe/tool/effects.hpp"
+
 namespace xibe::tools::headless {
 
 // The run of IDENTICAL consecutive calls. A call with other arguments (an
@@ -58,6 +60,13 @@ private:
 // nothing changed ("CONFIRMED")? Then the run keeps the final message it
 // already wrote instead of paying for the model to write it twice.
 [[nodiscard]] bool confirms_review(std::string_view reply);
+
+// Does a call made during the review mean it found something to fix: it
+// failed, or it edits files? A shell command that worked is a check. The
+// review thinks at low effort until then.
+[[nodiscard]] constexpr bool review_found_work(bool failed, EffectSet effects) noexcept {
+    return failed || (effects.has(Effect::WriteFs) && !effects.has(Effect::Exec));
+}
 
 // Does a final message say the task is not done ("The task is not
 // complete. I did not recover the key")? Our runs gave up like that with

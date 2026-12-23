@@ -97,7 +97,7 @@ std::string completion_review(std::string_view task) {
            "and build output you made in the task's directories are gone unless it asked for "
            "them, and nothing you changed outside the task's scope is left broken.\n"
            "If anything is missing or unverified, fix it now, then write your final message "
-           "again in full. If all of it holds and you changed nothing, reply with only the word "
+           "again in full, fix included. If this check needed no fix, reply with only the word "
            "CONFIRMED and no tool calls; your last message stands as the final one.";
     return out;
 }

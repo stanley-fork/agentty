@@ -101,6 +101,22 @@ class H(BaseHTTPRequestHandler):
                       chunk({"tool_calls": [{"index": 0, "id": f"call_loop{n}", "type": "function",
                                              "function": {"name": "shell", "arguments": args}}]}),
                       chunk({}, "tool_calls")]
+        elif "REVIEWOK" in first_user or "REVIEWFIX" in first_user:
+            # Write a file, report, then get the checklist. REVIEWOK confirms
+            # it; REVIEWFIX rewrites the file first, so the report it already
+            # wrote is out of date when it answers CONFIRMED.
+            fix = "REVIEWFIX" in first_user
+            stage = sum(1 for m in msgs if m.get("role") == "assistant")
+            if stage == 0 or (stage == 2 and fix):
+                args = json.dumps({"file_path": "rev.txt", "content": "one" if stage == 0 else "two"})
+                events = [chunk({"role": "assistant", "content": ""}),
+                          chunk({"tool_calls": [{"index": 0, "id": f"call_r{stage}", "type": "function",
+                                                 "function": {"name": "write", "arguments": args}}]}),
+                          chunk({}, "tool_calls")]
+            else:
+                say = ("rev.txt says one" if stage == 1 else
+                       "rev.txt says two" if "out of date" in (text or "") else "CONFIRMED")
+                events = [chunk({"role": "assistant", "content": say}), chunk({}, "stop")]
         elif "WAVE" in first_user:
             # One turn of [read a, edit a, read a, read b]: the read after
             # the edit must see it (reads run in parallel only between
