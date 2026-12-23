@@ -92,6 +92,17 @@ TEST_CASE("completion review: carries the task and the checklist") {
     CHECK(note.find("exact paths") != std::string::npos);
     CHECK(note.find("by running it") != std::string::npos);
     CHECK(note.find("build output you made in the task's directories") != std::string::npos);
+    CHECK(note.find("reply with only the word CONFIRMED") != std::string::npos);
+}
+
+TEST_CASE("completion review: a bare CONFIRMED keeps the earlier message") {
+    CHECK(hl::confirms_review("CONFIRMED"));
+    CHECK(hl::confirms_review("  **Confirmed.**\n"));
+    CHECK(hl::confirms_review("`CONFIRMED`"));
+    CHECK_FALSE(hl::confirms_review(""));
+    CHECK_FALSE(hl::confirms_review("CONFIRMED, but I also fixed the parser."));
+    CHECK_FALSE(hl::confirms_review("Not confirmed"));
+    CHECK_FALSE(hl::confirms_review("I merged the commit into master and verified it."));
 }
 
 TEST_CASE("give-up detection: the real give-ups are caught, finished reports are not") {

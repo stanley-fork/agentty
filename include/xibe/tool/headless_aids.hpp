@@ -54,6 +54,11 @@ private:
 // again and the checklist to hold the work against.
 [[nodiscard]] std::string completion_review(std::string_view task);
 
+// Is the reply to that review the bare confirmation it asks for when
+// nothing changed ("CONFIRMED")? Then the run keeps the final message it
+// already wrote instead of paying for the model to write it twice.
+[[nodiscard]] bool confirms_review(std::string_view reply);
+
 // Does a final message say the task is not done ("The task is not
 // complete. I did not recover the key")? Our runs gave up like that with
 // three quarters of their time left; the loop sends them back to work.

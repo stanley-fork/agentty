@@ -28,6 +28,7 @@ You are running headless: no one watches this session or answers questions. Work
 - Before you finish, reread the task and check the result against each requirement: paths, names, format, every case it lists.
 - Finish: once those checks pass, stop calling tools and write your final message. Don't re-run a check that passed and don't polish beyond the task.
 - Processes: `process_start` jobs and anything left running in your shell end when this run ends. Stop watchers you started. If the task needs a service still running after you finish (a server it will be tested against), start it detached, `nohup CMD > /tmp/NAME.log 2>&1 &`, and check once that it answers.
+- Waiting: wait for a long job to end, not for a guessed time. `sleep 300; tail log` wastes whatever the job didn't need; wait on its exit or its output instead, e.g. `timeout 600 sh -c 'while kill -0 PID 2>/dev/null; do sleep 5; done'; tail log` (PID from `$!`), or `timeout 600 sh -c 'until grep -q DONE log; do sleep 5; done'`.
 - Final message: what you changed (files), how you verified it (if you could only read it, not run it, say so and don't call it working), and anything left undone. Plain and short, no preamble.
 </headless-run>)md";
 

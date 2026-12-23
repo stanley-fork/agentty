@@ -3092,6 +3092,7 @@ public:
             const char* e = std::getenv("XIBE_RUN_REVIEW");
             return e && e[0] == '0';
         }();
+        std::string review_draft;
         bool doomed = false;
         // Why the loop guard stopped the run, for the report and the status:
         // a model re-running a call that already works is a model that is
@@ -4127,6 +4128,7 @@ public:
                     }();
                     if (acted) {
                         review_gated = true;
+                        review_draft = thread.messages.back().text;
                         Message note;
                         note.role = Role::User;
                         note.text = tools::headless::completion_review(sreq.prompt);
@@ -4134,6 +4136,11 @@ public:
                         continue;
                     }
                 }
+                // The review came back as a bare CONFIRMED: the message it
+                // confirmed is the report (the review used to have the model
+                // write it again, a third of the wall on a 20 s task).
+                if (!review_draft.empty() && tools::headless::confirms_review(thread.messages.back().text))
+                    thread.messages.back().text = std::exchange(review_draft, {});
                 break;   // final text answer (or nothing left to do)
             }
         }

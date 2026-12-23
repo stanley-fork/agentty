@@ -87,7 +87,8 @@ std::string completion_review(std::string_view task) {
            "- Every requirement is met as written: exact paths, file and function names, output "
            "format, and every case the task lists.\n"
            "- You verified it by running it (the tests, the program on the task's example, or a "
-           "check you wrote) and reading the output, not by rereading your code.\n"
+           "check you wrote) and reading the output, not by rereading your code. A check you "
+           "already ran on the final version counts; don't run it again.\n"
            "- It holds beyond the example: other inputs, sizes and values the task allows; "
            "nothing hard-coded to the one sample you saw.\n"
            "- The machine is in the state the task asks for: services it needs are running, "
@@ -95,10 +96,24 @@ std::string completion_review(std::string_view task) {
            "to change them (graders often rerun your solution on them), scratch files, binaries "
            "and build output you made in the task's directories are gone unless it asked for "
            "them, and nothing you changed outside the task's scope is left broken.\n"
-           "If anything is missing or unverified, fix it now. If all of it holds, write your "
-           "final message again in full (what you changed, how you verified it), with no tool "
-           "calls.";
+           "If anything is missing or unverified, fix it now, then write your final message "
+           "again in full. If all of it holds and you changed nothing, reply with only the word "
+           "CONFIRMED and no tool calls; your last message stands as the final one.";
     return out;
+}
+
+bool confirms_review(std::string_view reply) {
+    auto is_mark = [](char c) {
+        return std::isspace(static_cast<unsigned char>(c)) || c == '*' || c == '`' || c == '_'
+            || c == '.' || c == '!' || c == '"';
+    };
+    while (!reply.empty() && is_mark(reply.front())) reply.remove_prefix(1);
+    while (!reply.empty() && is_mark(reply.back())) reply.remove_suffix(1);
+    constexpr std::string_view kWord = "confirmed";
+    if (reply.size() != kWord.size()) return false;
+    for (std::size_t i = 0; i < kWord.size(); ++i)
+        if (std::tolower(static_cast<unsigned char>(reply[i])) != kWord[i]) return false;
+    return true;
 }
 
 bool says_unfinished(std::string_view answer) {

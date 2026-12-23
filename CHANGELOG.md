@@ -34,7 +34,10 @@ All notable changes to xibe (called agentty up to 0.9.77). Versions follow [SemV
   task back with a checklist (requirements as written, verified by running,
   holds beyond the example, inputs left as they were, no stray build output)
   and one more chance to
-  fix what's missing. A run that says it gave up ("the task is not
+  fix what's missing. When it changed nothing, it answers that checklist
+  with a bare CONFIRMED and keeps the message it already wrote, instead of
+  writing it again (a third of the wall clock on a 20-second task). It is
+  told to wait on a long job's exit or output, not a guessed `sleep 300`. A run that says it gave up ("the task is not
   complete") with at least 5 minutes and a quarter of its clock left is
   sent back to try a different approach, up to three times; one that stops
   on a result it says it couldn't check is sent back once to find a check.
