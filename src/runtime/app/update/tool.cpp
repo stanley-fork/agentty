@@ -225,6 +225,69 @@ Cmd release_git_review(Model& m) {
 
 } // namespace
 
+namespace {
+
+std::string join_lines(const std::vector<std::string>& lines) {
+    std::string s;
+    for (const auto& l : lines) {
+        if (!s.empty()) s += '\n';
+        s += l;
+    }
+    return s;
+}
+
+// What is in hand of a background command's output: the viewer's own read
+// of its log; before that arrives, the Background panel's newest lines
+// (when opened from there) or the tail an ended job reported.
+std::string job_text(const Model& m, const tools::bg_jobs::Job& j) {
+    if (const auto* o = m.ui.panel.get<pn::ToolOutput>())
+        if (auto it = o->job_text.find(j.id); it != o->job_text.end()) return it->second;
+    if (const auto* p = m.ui.panel.get<pn::Agents>())
+        if (auto it = p->logs.find(j.id); it != p->logs.end() && !it->second.empty())
+            return join_lines(it->second);
+    return j.running ? std::string{} : join_lines(tools::bg_jobs::last_lines(j.tail, 200));
+}
+
+std::string size_words(std::size_t n) {
+    return n >= 1024 ? std::to_string(n / 1024) + " KB" : std::to_string(n) + " B";
+}
+
+// A background command as a viewer entry. Its key is the job's id for as
+// long as the job is listed, so reading it survives it ending and its card
+// landing in the thread.
+tool_output::Entry job_entry(const Model& m, const tools::bg_jobs::Job& j, std::string text) {
+    tool_output::Entry e;
+    e.is_live = j.running;
+    e.failed  = j.failed();
+    e.name    = "shell";
+    e.title   = ui::tool_display_name("shell");
+    e.detail  = tools::bg_jobs::job_name(j.command);
+    e.call.id   = ToolCallId{j.id};
+    e.call.name = ToolName{std::string{ui::kBackgroundJob}};
+    e.call.args = nlohmann::json{{"command", j.command}};
+    if (j.running) {
+        ToolUse::Running r;
+        r.started_at = j.started;
+        e.call.status = std::move(r);
+    } else if (j.failed()) {
+        e.call.status = ToolUse::Failed{j.started, j.ended, {}};
+    } else {
+        e.call.status = ToolUse::Done{j.started, j.ended, {}};
+    }
+    const auto took = std::max((j.running ? m.now : j.ended) - j.started,
+                               std::chrono::steady_clock::duration::zero());
+    e.trailing = "background \xc2\xb7 ";
+    if (j.stopped())      e.trailing += "stopped \xc2\xb7 ";
+    else if (j.failed())  e.trailing += "exit " + std::to_string(j.code.value_or(1)) + " \xc2\xb7 ";
+    else if (!j.running)  e.trailing += "done \xc2\xb7 ";
+    e.trailing += tools::agent_jobs::format_elapsed(took);
+    if (!text.empty()) e.trailing += " \xc2\xb7 " + size_words(text.size());
+    e.output = std::move(text);
+    return e;
+}
+
+} // namespace
+
 // Build the tool-output-viewer entry list: every settled tool call in the
 // current thread with a non-empty stored output, NEWEST FIRST (the one the
 // user just watched scroll past is entry 0). Bounded by kMaxEntries /
@@ -232,9 +295,24 @@ Cmd release_git_review(Model& m) {
 // Snapshotting (copying the output bytes) makes the overlay immune to the
 // transcript mutating underneath it — each stored output is already
 // clamped to 256 KiB upstream, so the copies are cheap and bounded.
+//
+// Background commands (Domain::jobs) are entries too, each with the whole of
+// its log: the running ones pinned on top and live, an ended one there as
+// well until its card is in the thread, then in the card's place.
 [[nodiscard]] std::vector<tool_output::Entry> collect_viewer_entries(const Model& m) {
     std::vector<tool_output::Entry> out;
     std::size_t budget = tool_output::kSnapshotBudget;
+
+    // Newest first, like everything under them.
+    for (const auto& j : m.d.jobs | std::views::reverse) {
+        if (!j.running) continue;
+        auto e = job_entry(m, j, job_text(m, j));
+        e.pinned = true;
+        budget -= std::min(budget, e.output.size());
+        out.push_back(std::move(e));
+    }
+    const std::size_t pinned_running = out.size();
+    std::vector<std::string> carded;   // ended jobs whose card is in the thread
 
     // Row 0 is the LIVE tool, if one is active right now: this includes
     // argument streaming / permission (Pending or Approved) as well as local
@@ -305,6 +383,29 @@ Cmd release_git_review(Model& m) {
         out.push_back(std::move(e));
         return true;
     };
+    // A finished command's card. While the job is still listed, the entry is
+    // the job's: the whole log, not the card's last lines, under the key it
+    // had while it ran.
+    const auto add_card = [&](const ToolUse& card) {
+        if (card.name.value == ui::kBackgroundJob && card.args.is_object())
+            if (auto og = card.args.find("origin"); og != card.args.end() && og->is_object()) {
+                const std::string id = og->value("id", "");
+                const auto j = std::ranges::find(m.d.jobs, id, &tools::bg_jobs::Job::id);
+                if (j != m.d.jobs.end() && !j->running
+                    && std::ranges::find(carded, id) == carded.end()) {
+                    if (auto text = job_text(m, *j); !text.empty()) {
+                        if (out.size() >= tool_output::kMaxEntries) return false;
+                        carded.push_back(id);
+                        if (text.size() > budget) return true;
+                        budget -= text.size();
+                        out.push_back(job_entry(m, *j, std::move(text)));
+                        return true;
+                    }
+                }
+            }
+        return add_call(card, card.output());
+    };
+    const auto walk = [&] {
     for (auto mit = m.d.current.messages.rbegin();
          mit != m.d.current.messages.rend(); ++mit) {
         // Retrieved-context cards surface here too, so the FULL passages the
@@ -345,17 +446,31 @@ Cmd release_git_review(Model& m) {
             const auto cards = ui::background_cards(
                 tools::bg_notice::parse_message(mit->text).notices, mit->id.value);
             for (const auto& card : cards | std::views::reverse)
-                if (!add_call(card, card.output())) return out;
+                if (!add_card(card)) return;
             continue;
         }
         for (auto tit = mit->tool_calls.rbegin();
              tit != mit->tool_calls.rend(); ++tit) {
             for (const auto& card : ui::background_cards_landed(*tit))
-                if (!add_call(card, card.output())) return out;
+                if (!add_card(card)) return;
             const std::string_view whole = tit->output();
             if (!add_call(*tit, std::string{whole.substr(
-                                    tools::bg_notice::parse_prefix(whole).used)})) return out;
+                                    tools::bg_notice::parse_prefix(whole).used)})) return;
         }
+    }
+    };
+    walk();
+    // Ended, and nothing in the thread says so yet (the agent is busy, it was
+    // started elsewhere, or notices are off): under the running ones.
+    std::size_t at = pinned_running;
+    for (const auto& j : m.d.jobs | std::views::reverse) {
+        if (j.running || std::ranges::find(carded, j.id) != carded.end()) continue;
+        auto text = job_text(m, j);
+        if (text.empty() || text.size() > budget) continue;
+        budget -= text.size();
+        auto e = job_entry(m, j, std::move(text));
+        e.pinned = true;
+        out.insert(out.begin() + static_cast<std::ptrdiff_t>(at++), std::move(e));
     }
     return out;
 }
@@ -496,9 +611,10 @@ void reconcile(Model& m, tool_output::Open& o, std::vector<tool_output::Entry> f
         : std::string{};
 
     if (follow) {
-        const bool moved = fresh.empty() || was != tool_output::entry_key(fresh.front());
+        const auto top = static_cast<std::size_t>(tool_output::top_index(fresh));
+        const bool moved = fresh.empty() || was != tool_output::entry_key(fresh[top]);
         o.entries = std::move(fresh);
-        o.index = 0;
+        o.index = static_cast<int>(top);
         o.fresh_above = 0;
         if (moved && o.viewing) {
             m.ui.tool_viewer_scroll.y = 0;
@@ -530,12 +646,17 @@ void reconcile(Model& m, tool_output::Open& o, std::vector<tool_output::Entry> f
 } // namespace
 
 bool viewer_following(const Model& m, const tool_output::Open& o) {
-    return o.following && o.index == 0 && o.query.empty() && !o.typing
+    return o.following && o.index == tool_output::top_index(o.entries) && o.query.empty() && !o.typing
         && (!o.viewing || m.ui.tool_viewer_tail);
 }
 
 void arm_viewer_follow(const Model& m, tool_output::Open& o) {
-    if (o.index == 0 && !o.entries.empty() && entry_running(o.entries.front())
+    // Past the pinned background commands: watching one of those is not
+    // watching the turn, and must not carry you off to its next call.
+    const int top = tool_output::top_index(o.entries);
+    if (o.index == top && !o.entries.empty()
+        && !o.entries[static_cast<std::size_t>(top)].pinned
+        && entry_running(o.entries[static_cast<std::size_t>(top)])
         && o.query.empty() && !o.typing && (!o.viewing || m.ui.tool_viewer_tail))
         o.following = true;
 }

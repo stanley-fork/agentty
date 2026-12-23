@@ -308,11 +308,11 @@ struct SkillsSettings : WithFrom {
 // start and end, and the selection must stay on the agent you picked.
 // `confirm_stop` arms ^X.
 // Background commands ("proc-N") are rows too; `logs` is their newest output,
-// read from the log files while the panel is open. `expanded`: show more of it.
+// read from the log files while the panel is open. Enter opens the whole of
+// it in the output viewer.
 struct Agents : WithFrom {
     std::string selected;
     bool        confirm_stop = false;
-    bool        expanded = false;
     std::map<std::string, std::vector<std::string>> logs;
 };
 

@@ -132,7 +132,7 @@ Cmd tool_output_update(Model& m, msg::ToolOutputMsg tm) {
     // After the cursor moves to another entry: off the top you're reading,
     // so stop following; on a running top entry you're watching again.
     auto landed = [&](tool_output::Open& o) {
-        if (o.index != 0) o.following = false;
+        if (o.index != tool_output::top_index(o.entries)) o.following = false;
         o.child_cursor = -1;
         o.child_open.clear();
         arm_viewer_follow(m, o);
@@ -171,7 +171,10 @@ Cmd tool_output_update(Model& m, msg::ToolOutputMsg tm) {
                 auto cmd = set_status_toast(m, "nothing to inspect yet");
                 return cmd;
             }
-            m.ui.panel.descend(pn::ToolOutput{{std::move(entries), 0, false}});
+            // The cursor starts on the turn's newest call, under the running
+            // background commands: ^O Enter is still "the last output".
+            const int top = tool_output::top_index(entries);
+            m.ui.panel.descend(pn::ToolOutput{{std::move(entries), top, false}});
             m.ui.tool_viewer_scroll.y = 0;
             m.ui.tool_viewer_tail = true;
             if (auto* o = m.ui.panel.get<pn::ToolOutput>()) arm_viewer_follow(m, *o);
@@ -199,6 +202,11 @@ Cmd tool_output_update(Model& m, msg::ToolOutputMsg tm) {
                 if (!o->query.empty() || o->typing) {
                     o->query.clear();
                     o->typing = false;
+                    return Cmd::none();
+                }
+                // Opened straight onto this entry from another panel: back there.
+                if (o->direct) {
+                    ascend(m);
                     return Cmd::none();
                 }
                 o->viewing = false;
@@ -267,10 +275,12 @@ Cmd tool_output_update(Model& m, msg::ToolOutputMsg tm) {
             return Cmd::none();
         },
         [&](ToolOutputNewest) -> Cmd {
-            // `t`: jump to the top entry (the newest), in whichever stage.
+            // `t`: jump to the newest of the turn's entries, in whichever stage.
             auto* o = m.ui.panel.get<pn::ToolOutput>();
-            if (!o || o->entries.empty() || o->index == 0) return Cmd::none();
-            o->index = 0;
+            if (!o || o->entries.empty()) return Cmd::none();
+            const int top = tool_output::top_index(o->entries);
+            if (o->index == top) return Cmd::none();
+            o->index = top;
             o->fresh_above = 0;
             m.ui.tool_viewer_scroll.y = 0;
             m.ui.tool_viewer_tail = true;

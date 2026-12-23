@@ -129,6 +129,8 @@ struct SubsKey {
     // The commands on show in the panel and their log files
     // (cmd::job_logs_sub). Empty: none, or the panel is closed.
     std::map<std::string, std::string> job_logs;
+    // The output viewer is what's open: it reads the whole of each log.
+    bool job_logs_full = false;
 
     [[nodiscard]] bool operator==(const SubsKey&) const = default;
 };

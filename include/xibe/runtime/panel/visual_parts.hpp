@@ -473,7 +473,7 @@ static_assert(visual::parts_cover_all<SkillsSettings>);
 // is mixed in by program.hpp while the panel is open.
 inline auto visual_parts(const Agents& p) {
     return std::make_tuple(visual::ref(static_cast<const WithFrom&>(p)),
-                           visual::ref(p.selected), p.confirm_stop, p.expanded,
+                           visual::ref(p.selected), p.confirm_stop,
                            visual::ref(p.logs));
 }
 static_assert(visual::parts_cover_all<Agents>);
@@ -488,16 +488,33 @@ namespace xibe::tool_output {
 // captured (that is the point of snapshotting) except for the live row,
 // whose growing output is mirrored into `output` on every tool event — so
 // output.size() + is_live cover its motion.
+//
+// A pinned background command is the exception: once its log is longer than
+// the window, new lines push old ones out and the size barely moves, so the
+// end of the text is hashed too.
 inline auto visual_parts(const Entry& e) {
+    const std::string_view end = std::string_view{e.output}.substr(
+        e.output.size() > 512 ? e.output.size() - 512 : 0);
     return std::make_tuple(visual::ref(e.name), visual::ref(e.title),
                            visual::ref(e.detail), visual::ref(e.trailing),
                            e.output.size(), e.failed, e.is_live,
                            visual::exempt,   // call: immutable snapshot
                            e.thinking, e.turn,
                            visual::exempt,   // source: identity, not drawn
-                           e.streaming, e.facts.size(), e.done_at_ms);
+                           e.streaming, e.facts.size(), e.done_at_ms,
+                           e.pinned ? std::hash<std::string_view>{}(end) | 1u : std::size_t{0});
 }
 static_assert(visual::parts_cover_all<Entry>);
+
+// Declared, not walked: more members than the walk's ladder takes.
+inline auto visual_parts(const Open& o) {
+    return std::make_tuple(visual::ref(o.entries), o.index, o.viewing, visual::ref(o.query),
+                           o.typing, o.hit, o.hit_seq, o.thinking_only, o.fresh_above,
+                           o.following, o.child_cursor, visual::ref(o.child_open),
+                           visual::exempt,   // job_text: the entries are built from it
+                           o.direct);
+}
+static_assert(visual::parts_cover_all<Open>);
 
 } // namespace xibe::tool_output
 

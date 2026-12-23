@@ -844,7 +844,8 @@ Element tool_output_panel(const Model& m) {
             ? std::to_string(cache.words) + (cache.words == 1 ? " word" : " words")
             : std::to_string(cache.out_lines) + (cache.out_lines == 1 ? " line" : " lines");
     // Watching: you'll be taken to each new entry as it starts.
-    const bool watching = o->following && o->index == 0 && o->query.empty()
+    const bool watching = o->following && o->index == tool_output::top_index(o->entries)
+                          && o->query.empty()
                           && !o->typing && m.ui.tool_viewer_tail;
     vc.following   = (following_kind || watching) && m.ui.tool_viewer_tail && o->query.empty();
     vc.where_color = following_kind ? tool_hue : Color{muted};

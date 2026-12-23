@@ -80,12 +80,24 @@ Under the list, the selected row shows what it is doing right now and what happe
 | Key | Does |
 |---|---|
 | [[↑]] / [[↓]] | Select a row |
-| [[Enter]] | On a command: show more of its output. On a subagent: [go inside it](/docs/subagents#background-subagents) |
+| [[Enter]] | On a command: open all of its output, live. On a subagent: [go inside it](/docs/subagents#background-subagents) |
 | [[b]] | Move the selected subagent to the background. On a row that is already there, it says so |
 | [[x]] twice | Stop the selected one. The agent is told you stopped it |
 | [[Esc]] | Close |
 
 Looking takes nothing from the agent. It still reads the same output.
+
+## Reading all of a command's output
+
+The row in [[Ctrl+D]] shows a command's newest few lines. For all of it, press [[Enter]] on the row, or [[Ctrl+O]] from anywhere: a background command is in the output viewer like any other call.
+
+- **Live.** While it runs, the view follows the newest line. Scroll up to read, [[End]] to follow again, [[/]] to search, [[y]] to copy once it has ended.
+- **Everything.** It reads the command's log file, not the few lines on its card: up to the newest 256 KB. A longer log starts with a line saying how much came before and where the whole file is.
+- **It stays put.** Running commands are pinned at the top of the [[Ctrl+O]] list. When one ends, you stay on it, and once its `↙ BACKGROUND` card is in the thread it takes the card's place in the list with the full log.
+- **Nothing pulls you away.** A new tool call in the conversation doesn't move you off a command you are watching.
+- **[[Esc]]** goes back to [[Ctrl+D]] if you came from there.
+
+A subagent's equivalent is going inside it: [[Enter]] on its row shows its whole conversation as it happens.
 
 ## When it ends
 

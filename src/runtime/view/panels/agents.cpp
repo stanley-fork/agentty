@@ -333,7 +333,7 @@ Panel::Item job_row(const pa::Job& j, const std::vector<std::string>& log,
 
 // The selected command: what it is, how it stands, its newest output.
 void job_detail(std::vector<Element>& out, const Model& m, const pa::Job& j,
-                const std::vector<std::string>& log, bool expanded) {
+                const std::vector<std::string>& log) {
     const std::string name = tools::bg_jobs::job_name(j.command);
     const std::string full = one_line(j.command);
     out.push_back(pane::Lede{name});
@@ -353,16 +353,15 @@ void job_detail(std::vector<Element>& out, const Model& m, const pa::Job& j,
             ? pane::Status{std::string{mark::fail} + " " + job_outcome(j), " after " + took, K::Error}
             : pane::Status{std::string{mark::ok} + " " + job_outcome(j), " after " + took, K::Ok});
     }
-    // Expanded: what the terminal has room for beside the list and chrome.
-    const std::size_t kRows = expanded
-        ? static_cast<std::size_t>(std::clamp(panel_terminal_rows() - 24, 6, 40)) : 5;
+    // The newest few lines; Enter opens all of it.
+    const std::size_t kRows = 5;
     // Without a log file, an ended job still has the tail it reported.
     const auto lines = log.empty() && !j.running ? tools::bg_jobs::last_lines(j.tail, kRows) : log;
     for (std::size_t i = lines.size() > kRows ? lines.size() - kRows : 0; i < lines.size(); ++i)
         out.push_back(pane::ChildOutput{.text = lines[i], .failed = j.failed()});
     if (lines.empty())
         out.push_back(pane::Note{j.running ? "No output yet." : "It printed nothing."});
-    if (!j.log.empty() && (expanded || !j.running)) out.push_back(pane::Help{"Full output: " + j.log});
+    if (!j.log.empty() && !j.running) out.push_back(pane::Help{"Full output: " + j.log});
     // What happens next, said where the question is asked.
     if (j.running && j.reader.empty()
         && (j.conversation.empty() || j.conversation == m.d.current.id.value))
@@ -448,8 +447,7 @@ Element agents_panel(const Model& m) {
     } else if (job) {
         cfg.footer.push_back(pane::Rule{});
         const auto it = p->logs.find(job->id);
-        job_detail(cfg.footer, m, *job, it != p->logs.end() ? it->second : std::vector<std::string>{},
-                   p->expanded);
+        job_detail(cfg.footer, m, *job, it != p->logs.end() ? it->second : std::vector<std::string>{});
     }
 
     const bool live = (sel && sel->state == State::Running) || (job && job->running);
@@ -460,7 +458,7 @@ Element agents_panel(const Model& m) {
     cfg.footer.push_back(pane::Gap{});
     std::vector<Hint> keys;
     if (sel) keys.push_back({"Enter", "go inside", 5, role_brand_alt});
-    if (job) keys.push_back({"Enter", p->expanded ? "less output" : "more output", 5, role_brand_alt});
+    if (job) keys.push_back({"Enter", "all output", 5, role_brand_alt});
     if (rows.size() > 1) keys.push_back({mark::updown, "select", 4});
     if (live && sel && !sel->background) keys.push_back({"b", "background", 4, info});
     if (live) keys.push_back({"x", p->confirm_stop ? "confirm stop" : "stop", 3, danger});

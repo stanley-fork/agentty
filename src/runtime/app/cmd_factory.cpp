@@ -22,6 +22,7 @@
 #include "xibe/domain/tool_prune.hpp"      // soft-trim clears old outputs first
 #include "xibe/tool/question_tool.hpp"
 #include "xibe/tool/bg_jobs.hpp"   // background_jobs_sub
+#include "xibe/tool/bg_job_log.hpp"   // log_text: a job's whole log
 #include "xibe/tool/agent_jobs.hpp"   // agents_sub, the Agents panel's actions
 #include "xibe/domain/catalog.hpp"
 #include "xibe/domain/smart_cost.hpp"   // cache-aware routing
@@ -4190,25 +4191,38 @@ Sub jobs_list_sub() {
         });
 }
 
-Sub job_logs_sub(std::map<std::string, std::string> files) {
-    std::string key = "jobs/logs";
+Sub job_logs_sub(std::map<std::string, std::string> files, bool full) {
+    std::string key = full ? "jobs/text" : "jobs/logs";
     for (const auto& [id, _] : files) key += "/" + id;
     return io_stream(std::move(key),
         [](Io io, const maya::unlocked& cap, maya::Sink<Msg> out, std::stop_token stop,
-           std::map<std::string, std::string> files) {
-            constexpr std::size_t kLines = 40;   // the expanded view's most
+           std::map<std::string, std::string> files, bool full) {
+            constexpr std::size_t kLines = 40;   // the panel's most
             std::map<std::string, std::vector<std::string>> sent;
+            // A log that hasn't changed isn't read again: a finished job's
+            // never will, and the full read is a quarter megabyte each.
+            using Stamp = std::pair<std::uintmax_t, std::filesystem::file_time_type>;
+            std::map<std::string, Stamp> seen;
+            bool first = true;
             while (!stop.stop_requested()) {
-                std::map<std::string, std::vector<std::string>> now;
-                for (const auto& [id, path] : files)
-                    now[id] = tools::bg_jobs::log_tail(io, path, kLines);
-                if (now != sent) {
+                std::map<std::string, std::vector<std::string>> now = sent;
+                for (const auto& [id, path] : files) {
+                    std::error_code ec1, ec2;
+                    const Stamp at{std::filesystem::file_size(path, ec1),
+                                   std::filesystem::last_write_time(path, ec2)};
+                    if (!first && !ec1 && !ec2 && seen[id] == at) continue;
+                    seen[id] = at;
+                    now[id] = full ? tools::bg_jobs::log_text(io, path)
+                                   : tools::bg_jobs::log_tail(io, path, kLines);
+                }
+                if (first || now != sent) {
                     sent = now;
                     out.send(Msg{JobLogs{std::move(now)}});
                 }
+                first = false;
                 if (maya::delay_for(cap, stop, std::chrono::milliseconds{250})) break;
             }
-        }, std::move(files));
+        }, std::move(files), full);
 }
 
 Cmd job_stop(std::string id) {

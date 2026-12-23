@@ -43,7 +43,7 @@ These work from the main screen.
 | [[Ctrl+D]] | [Background](/docs/background): every subagent and command at work, grouped by whether the turn is waiting on it, it runs in the background, or it has finished. Watch one, go inside a subagent, or stop either |
 | [[Ctrl+G]] | Run a code block from the newest reply on your real terminal |
 | [[Ctrl+R]] | [Review pending diffs](clip:diff-review) |
-| [[Ctrl+O]] | Tool output viewer: browse the full output of past tool calls |
+| [[Ctrl+O]] | Tool output viewer: browse the full output of past tool calls, and of background commands while they run |
 | [[Ctrl+U]] | On an empty composer: read thinking blocks in full, newest first. If a retrieved-context card is live, it expands or collapses that card instead |
 | [[Ctrl+L]] | Stats: tokens, cache, tools, latency for this thread |
 | [[Ctrl+Y]] | Redraw the screen (inside the composer [[Ctrl+Y]] is redo) |
@@ -201,6 +201,8 @@ When the agent has edited files, [[Ctrl+R]] opens the review pane. The edits are
 | [[Esc]] | Back to the list, or close |
 | [[Ctrl+O]] | Close |
 
+Background commands are in the list too, pinned on top with a `● LIVE` badge while they run. Opening one shows all of its output, following the newest line as it is printed; scroll up to read and [[End]] to follow again. The cursor still starts on the turn's newest call, so [[Ctrl+O]] [[Enter]] is the last output as before, and a new tool call never pulls you away from a command you are watching. See [Background work](/docs/background#reading-all-of-a-commands-output).
+
 The thinking reader ([[Ctrl+U]]) uses the same keys; [[Ctrl+U]] closes it.
 
 ## Agents ([[Ctrl+D]])
@@ -208,7 +210,7 @@ The thinking reader ([[Ctrl+U]]) uses the same keys; [[Ctrl+U]] closes it.
 | Key | Action |
 |---|---|
 | [[↑]] / [[↓]] | Select an agent or a background command |
-| [[Enter]] | Go inside an agent: its conversation in a window over the transcript, the composer talks to it. On a command: show more of its output |
+| [[Enter]] | Go inside an agent: its conversation in a window over the transcript, the composer talks to it. On a command: all of its output, live, in the [output viewer](#tool-output-viewer-ctrlo) |
 | [[b]] | Move the selected agent to the background, so the turn waiting on it carries on |
 | [[x]] | Stop the selected agent or command (press twice). An agent's report still arrives |
 | [[Esc]] or [[Ctrl+D]] | Close |

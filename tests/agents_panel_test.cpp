@@ -741,14 +741,9 @@ TEST_CASE("background panel: commands sit under the agents, with their output") 
     CHECK(has(f, "exit 1"));
     CHECK(has(f, "x stop"));
     CHECK_FALSE(has(f, "go inside"));
-    // Enter: more of its output; again: less.
+    // Enter: all of its output, in the viewer (its own test, below).
     CHECK_FALSE(has(f, "line 16;"));
-    m = step(std::move(m), Msg{AgentsSend{}});
-    CHECK_FALSE(m.ui.agent_view);
-    CHECK(has(frame(m), "line 16;"));
-    CHECK(has(frame(m), "less output"));
-    m = step(std::move(m), Msg{AgentsSend{}});
-    CHECK_FALSE(has(frame(m), "line 16;"));
+    CHECK(has(f, "all output"));
 
     m = step(std::move(m), Msg{AgentsMove{+1}});
     CHECK(m.ui.panel.get<pn::Agents>()->selected == "proc-1");
@@ -766,6 +761,74 @@ TEST_CASE("background panel: commands sit under the agents, with their output") 
     m = step(std::move(m), Msg{AgentsMove{+1000}});
     CHECK(m.ui.panel.get<pn::Agents>()->selected == "proc-1");
     CHECK(app::subs_key(step(std::move(m), Msg{CloseAgents{}})).job_logs.empty());
+}
+
+TEST_CASE("background panel: Enter on a command opens all of its output, live") {
+    install_stub_deps();
+    Model m = step(open_with({}), Msg{JobsChanged{sample_jobs()}});
+    m = step(std::move(m), Msg{JobLogs{{{"proc-2", {"line 39;", "line 40;"}}}}});   // the panel's few
+    m = step(std::move(m), Msg{AgentsSend{}});
+    const auto* o = m.ui.panel.get<pn::ToolOutput>();
+    REQUIRE(o);
+    CHECK(o->viewing);                                   // straight onto it
+    REQUIRE(o->index < static_cast<int>(o->entries.size()));
+    const auto& e = o->entries[static_cast<std::size_t>(o->index)];
+    CHECK(tool_output::entry_key(e) == "proc-2");
+    CHECK(e.is_live);
+    CHECK(e.pinned);
+    CHECK(has(e.output, "line 40;"));                    // what the panel had, until the read
+    CHECK(has(e.trailing, "background"));
+    // The whole log is read while the viewer is open, the ended job's too
+    // (it has no file here, so only the running one).
+    const auto key = app::subs_key(m);
+    CHECK(key.job_logs_full);
+    CHECK(key.job_logs.contains("proc-2"));
+    std::vector<std::string> all;
+    for (int i = 1; i <= 400; ++i) all.push_back("line " + std::to_string(i) + ";");
+    m = step(std::move(m), Msg{JobLogs{{{"proc-2", all}}}});
+    o = m.ui.panel.get<pn::ToolOutput>();
+    REQUIRE(o);
+    CHECK(has(o->entries[static_cast<std::size_t>(o->index)].output, "line 1;\nline 2;"));
+    CHECK(has(o->entries[static_cast<std::size_t>(o->index)].output, "line 400;"));
+    // It ends: you stay on it, and it stops being live.
+    auto jobs = sample_jobs();
+    jobs[1].running = false; jobs[1].code = 0; jobs[1].ended = jobs[1].started + 80s;
+    m = step(std::move(m), Msg{JobsChanged{jobs}});
+    o = m.ui.panel.get<pn::ToolOutput>();
+    REQUIRE(o);
+    CHECK(tool_output::entry_key(o->entries[static_cast<std::size_t>(o->index)]) == "proc-2");
+    CHECK_FALSE(o->entries[static_cast<std::size_t>(o->index)].is_live);
+    CHECK(has(o->entries[static_cast<std::size_t>(o->index)].output, "line 400;"));
+    // Esc: back to the panel, not to the list of outputs.
+    m = step(std::move(m), Msg{CloseToolOutput{}});
+    CHECK(m.ui.panel.get<pn::Agents>());
+}
+
+TEST_CASE("output viewer: background commands are pinned on top, and never take the cursor") {
+    install_stub_deps();
+    Model m;
+    m = step(std::move(m), Msg{JobsChanged{sample_jobs()}});
+    m = step(std::move(m), Msg{OpenToolOutput{}});
+    const auto* o = m.ui.panel.get<pn::ToolOutput>();
+    REQUIRE(o);                                          // nothing in the thread, yet not empty
+    REQUIRE(o->entries.size() == 2);
+    CHECK(tool_output::entry_key(o->entries[0]) == "proc-2");   // running first
+    CHECK(o->entries[0].is_live);
+    CHECK(tool_output::entry_key(o->entries[1]) == "proc-1");   // ended, no card in the thread
+    CHECK(o->entries[1].failed);
+    CHECK(has(o->entries[1].trailing, "exit 1"));
+    CHECK(has(o->entries[1].output, "FAIL login"));
+    CHECK_FALSE(o->following);                           // watching a server isn't watching the turn
+    CHECK(tool_output::top_index(o->entries) == 0);      // nothing else to be the top
+    auto f = maya::render_to_string(ui::tool_output_panel(m), 100);
+    CHECK(has(f, "LIVE"));
+    CHECK(has(f, "npm run dev"));
+    // A call of the turn lands under them, and that is where ^O puts the cursor.
+    std::vector<tool_output::Entry> es = o->entries;
+    tool_output::Entry call;
+    call.name = "read"; call.title = "Read"; call.call.id = ToolCallId{"t1"};
+    es.push_back(call);
+    CHECK(tool_output::top_index(es) == 2);
 }
 
 TEST_CASE("background panel: stopping a command takes two presses") {

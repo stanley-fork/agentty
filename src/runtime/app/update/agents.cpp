@@ -73,7 +73,6 @@ Cmd agents_update(Model& m, msg::AgentsMsg am) {
             const int n = static_cast<int>(rows.size());
             at = std::clamp(at + e.delta, 0, n - 1);
             const auto& to = rows[static_cast<std::size_t>(at)];
-            if (to != p->selected) p->expanded = false;
             p->selected     = to;
             p->confirm_stop = false;
             return Cmd::none();
@@ -81,10 +80,23 @@ Cmd agents_update(Model& m, msg::AgentsMsg am) {
         [&](AgentsSend) -> Cmd {
             // Enter: go inside the selected agent.
             auto* p = m.ui.panel.get<pn::Agents>();
-            // A command has no inside: Enter shows more of its output.
+            // A command has no inside: Enter opens the whole of its output in
+            // the viewer (^O), live while it runs. Esc comes back here.
             if (p && pa::find_job(m.d.jobs, p->selected)) {
                 p->confirm_stop = false;
-                p->expanded     = !p->expanded;
+                const std::string id = p->selected;
+                auto entries = collect_viewer_entries(m);   // seeded from this panel's lines
+                int at = -1;
+                for (std::size_t i = 0; i < entries.size(); ++i)
+                    if (tool_output::entry_key(entries[i]) == id) at = static_cast<int>(i);
+                if (at < 0) return set_status_toast(m, "it hasn't printed anything");
+                tool_output::Open open{std::move(entries), at, true};
+                open.direct = true;
+                // Until the whole log is read, a few ms from now.
+                open.job_text[id] = open.entries[static_cast<std::size_t>(at)].output;
+                m.ui.panel.descend(pn::ToolOutput{std::move(open)});
+                m.ui.tool_viewer_scroll.y = 0;
+                m.ui.tool_viewer_tail = true;
                 return Cmd::none();
             }
             if (!p || !pa::find(m.d.agents, p->selected)) return Cmd::none();
@@ -148,14 +160,14 @@ Cmd agents_update(Model& m, msg::AgentsMsg am) {
             m.d.jobs = std::move(e.jobs);
             ++m.d.agents_rev;
             if (auto* p = m.ui.panel.get<pn::Agents>()) {
-                if (!pa::find(m.d.agents, p->selected) && !pa::find_job(m.d.jobs, p->selected)) {
+                if (!pa::find(m.d.agents, p->selected) && !pa::find_job(m.d.jobs, p->selected))
                     p->selected = pa::default_selection(m.d.agents, m.d.jobs);
-                    p->expanded = false;
-                }
                 // It ended between the two presses: nothing left to confirm.
                 if (const auto* j = pa::find_job(m.d.jobs, p->selected); j && !j->running)
                     p->confirm_stop = false;
             }
+            // A command started or ended while its output is being read.
+            resync_live_tool_viewer(m);
             return Cmd::none();
         },
         [&](JobLogs& e) -> Cmd {
@@ -163,6 +175,21 @@ Cmd agents_update(Model& m, msg::AgentsMsg am) {
             if (auto* p = m.ui.panel.get<pn::Agents>())
                 for (auto& [id, lines] : e.lines)
                     p->logs[id] = std::move(lines);
+            // The output viewer: the whole of each log, and its entries rebuilt.
+            else if (auto* o = m.ui.panel.get<pn::ToolOutput>()) {
+                for (const auto& [id, lines] : e.lines) {
+                    std::string text;
+                    for (const auto& l : lines) {
+                        if (!text.empty()) text += '\n';
+                        text += l;
+                    }
+                    o->job_text[id] = std::move(text);
+                }
+                std::erase_if(o->job_text, [&](const auto& kv) {
+                    return !pa::find_job(m.d.jobs, kv.first);
+                });
+                resync_live_tool_viewer(m);
+            }
             return Cmd::none();
         },
         [&](OpenAgentView& e) -> Cmd {

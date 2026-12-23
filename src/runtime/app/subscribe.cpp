@@ -1899,7 +1899,8 @@ Sub subscribe(const Model& m) {
     const auto key = subs_key(m);
     agents_sub = Sub::batch(std::move(agents_sub), cmd::jobs_list_sub());
     if (!key.job_logs.empty())
-        agents_sub = Sub::batch(std::move(agents_sub), cmd::job_logs_sub(key.job_logs));
+        agents_sub = Sub::batch(std::move(agents_sub),
+                                cmd::job_logs_sub(key.job_logs, key.job_logs_full));
     // Inside an agent: its transcript, keyed by the agent.
     if (m.ui.agent_view)
         agents_sub = Sub::batch(std::move(agents_sub), cmd::agent_view_sub(m.ui.agent_view->id));
@@ -1950,6 +1951,12 @@ SubsKey subs_key(const Model& m) noexcept {
         for (const auto& j : m.d.jobs)
             if ((j.running || j.id == p->selected) && !j.log.empty())
                 k.job_logs.emplace(j.id, j.log);
+    // The output viewer lists every command, each with the whole of its log.
+    if (const auto* o = m.ui.panel.get<ui::panel::ToolOutput>(); o && !o->thinking_only) {
+        for (const auto& j : m.d.jobs)
+            if (!j.log.empty()) k.job_logs.emplace(j.id, j.log);
+        k.job_logs_full = !k.job_logs.empty();
+    }
 
     return k;
 }

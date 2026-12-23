@@ -24,6 +24,7 @@
 // update/tool_output.cpp, key dispatch in subscribe.cpp, the view in
 // view/pickers.cpp — the same file split as the other pickers.
 
+#include <map>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -73,6 +74,11 @@ struct Entry {
     // Thinking: what's known about the block, as (label, value), shown above
     // the text (model, effort, time, tokens, blocks...).
     std::vector<std::pair<std::string, std::string>> facts;
+    // A background command (Domain::jobs), not a call of the turn: its
+    // `output` is the whole of its log, live while it runs. These sit above
+    // the turn's calls, and the follow rule looks past them (top_index):
+    // someone watching a dev server isn't taken to the next tool call.
+    bool        pinned = false;
 };
 
 struct Closed {};
@@ -101,7 +107,21 @@ struct Open {
     // Tab / Shift+Tab move, Enter toggles. Reset when the entry changes.
     int                child_cursor = -1;
     std::vector<std::string> child_open;   // child ids shown expanded
+    // Background commands' logs by job id ("proc-N"), read from their files
+    // while the viewer is open (JobLogs). The entries are rebuilt from this.
+    std::map<std::string, std::string> job_text;
+    // Opened straight onto one entry from another panel (Enter on a command
+    // in ^D): Esc goes back there, not to the list.
+    bool               direct = false;
 };
+
+// The newest of the turn's entries: the first one under the pinned
+// background commands. 0 when there is nothing else.
+[[nodiscard]] inline int top_index(const std::vector<Entry>& es) noexcept {
+    for (std::size_t i = 0; i < es.size(); ++i)
+        if (!es[i].pinned) return static_cast<int>(i);
+    return 0;
+}
 
 // What an entry is, across refreshes: the tool call, or the message for
 // thinking and retrieved context. A running tool and its finished entry

@@ -20,6 +20,8 @@
 #include "xibe/runtime/msg.hpp"
 #include "xibe/store/store.hpp"
 #include "xibe/tool/bg_jobs.hpp"
+#include "xibe/tool/bg_job_log.hpp"
+#include <filesystem>
 #include "xibe/tool/registry.hpp"
 #include "xibe/tool/tool.hpp"
 
@@ -245,6 +247,34 @@ TEST_CASE("bg name: what a person would call the command") {
     CHECK(job_name("while true; do date; done") == "while true; do date; done");
     CHECK(job_name("  \n ").empty());
     CHECK(job_name("echo 'unclosed") == "echo 'unclosed");
+}
+
+TEST_CASE("bg log: the reader gets the whole log, and a longer one says what it left out") {
+    namespace bgj = xibe::tools::bg_jobs;
+    const Io io = IoAccess::grant();
+    const auto path = (std::filesystem::temp_directory_path()
+                       / ("xibe-bglog-" + std::to_string(
+                              std::chrono::steady_clock::now().time_since_epoch().count()) + ".log")).string();
+    {
+        std::ofstream f(path, std::ios::binary);
+        f << "first\n\n\x1b[32mgreen\x1b[0m\n10%\r50%\r100%\n__mcp_cwd_123 /tmp\nlast\n";
+    }
+    auto lines = bgj::log_text(io, path);
+    // Every line, blank ones too; colours gone, a redrawn line as it ended.
+    CHECK((lines == std::vector<std::string>{"first", "", "green", "100%", "last"}));
+    {
+        std::ofstream f(path, std::ios::binary);
+        for (int i = 0; i < 40000; ++i) f << "line " << i << " of the build\n";
+    }
+    lines = bgj::log_text(io, path);
+    REQUIRE(lines.size() > 1000);
+    CHECK(lines.front().starts_with("[... "));
+    CHECK(lines.front().find("of earlier output elided") != std::string::npos);
+    CHECK(lines.front().find(path) != std::string::npos);   // where all of it is
+    CHECK(lines[1].starts_with("line "));                    // never half a line
+    CHECK(lines.back() == "line 39999 of the build");
+    std::filesystem::remove(path);
+    CHECK(bgj::log_text(io, path).empty());
 }
 
 TEST_CASE("bg reducer: mid-turn, the user hears at once that a job ended") {

@@ -5,6 +5,17 @@ All notable changes to xibe (called agentty up to 0.9.77). Versions follow [SemV
 ## [Unreleased]
 
 ### Added
+- **All of a background command's output, live.** Ctrl+O lists background
+  commands with every other call, pinned on top with a `● LIVE` badge while
+  they run, and Enter on a command in Ctrl+D opens it directly. The view
+  reads the command's log file (the newest 256 KB; a longer log says how
+  much came before and where the file is), follows the newest line, and
+  has the viewer's scroll, search and copy. It used to be the last 40 lines
+  in Ctrl+D and nothing in Ctrl+O until the command ended. When a command
+  ends you stay on it, and its `↙ BACKGROUND` entry in Ctrl+O then shows
+  the whole log, not the card's last lines. A new tool call doesn't pull
+  you off a command you are watching, and Ctrl+O still opens with the
+  cursor on the turn's newest call.
 - **Finished background work gets a real card.** A command or subagent that
   ends in the background now shows in the thread like any other call: ✓ or
   ✗, how long it took, what it was, its exit code and the end of its
@@ -30,7 +41,7 @@ All notable changes to xibe (called agentty up to 0.9.77). Versions follow [SemV
   what has finished. Commands start with `$`, each with how it
   ended and the last line it printed; the selected one says what happens
   when it ends. Enter
-  shows more of its output, `x` twice stops it (the agent is told you did,
+  opens all of its output, `x` twice stops it (the agent is told you did,
   and no turn starts for it), and an ended one shows its exit code. When a
   command ends while the agent is busy, a toast says so, and quitting with
   one running names it and asks first.

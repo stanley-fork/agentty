@@ -3,6 +3,7 @@
 // observer that feeds it (mcp_tools_bridge.cpp).
 
 #include "xibe/tool/bg_jobs.hpp"
+#include "xibe/tool/bg_job_log.hpp"
 
 #include <algorithm>
 #include <fstream>
@@ -173,6 +174,46 @@ std::vector<std::string> log_tail(Io, const std::string& path, std::size_t lines
     if (from > 0)
         if (const auto nl = buf.find('\n'); nl != std::string::npos) buf.erase(0, nl + 1);
     return last_lines(buf, lines);
+}
+
+std::vector<std::string> log_text(Io, const std::string& path) {
+    if (path.empty()) return {};
+    std::ifstream f(path, std::ios::binary | std::ios::ate);
+    if (!f) return {};
+    const std::streamoff size = f.tellg();
+    const auto window = static_cast<std::streamoff>(kLogWindow);
+    std::streamoff from = size > window ? size - window : 0;
+    f.seekg(from);
+    std::string buf(static_cast<std::size_t>(size - from), '\0');
+    f.read(buf.data(), static_cast<std::streamsize>(buf.size()));
+    buf.resize(static_cast<std::size_t>(std::max<std::streamsize>(f.gcount(), 0)));
+    std::vector<std::string> out;
+    if (from > 0) {
+        // The window starts mid-line: that first piece isn't a line.
+        if (const auto nl = buf.find('\n'); nl != std::string::npos) {
+            buf.erase(0, nl + 1);
+            from += static_cast<std::streamoff>(nl + 1);
+        }
+        const auto kb = static_cast<std::size_t>(from) / 1024;
+        out.push_back("[... " + (kb >= 1024 ? std::to_string(kb / 1024) + "." + std::to_string(kb % 1024 * 10 / 1024) + " MB"
+                                            : std::to_string(std::max<std::size_t>(kb, 1)) + " KB")
+                      + " of earlier output elided \xc2\xb7 the whole log: " + path + "]");
+    }
+    // Forward, one pass: last_lines walks backwards and is quadratic on a
+    // log this size.
+    std::string_view raw{buf};
+    while (!raw.empty() && raw.back() == '\n') raw.remove_suffix(1);
+    for (std::size_t p = 0; p <= raw.size() && !raw.empty();) {
+        auto nl = raw.find('\n', p);
+        if (nl == std::string_view::npos) nl = raw.size();
+        std::string_view line = raw.substr(p, nl - p);
+        p = nl + 1;
+        while (!line.empty() && line.back() == '\r') line.remove_suffix(1);
+        if (line.starts_with("__mcp_cwd_")) continue;
+        if (const auto cr = line.rfind('\r'); cr != std::string_view::npos) line.remove_prefix(cr + 1);
+        out.push_back(util::to_valid_utf8(util::strip_terminal_controls(line)));
+    }
+    return out;
 }
 
 }  // namespace xibe::tools::bg_jobs

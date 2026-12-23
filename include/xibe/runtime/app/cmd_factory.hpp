@@ -377,8 +377,9 @@ struct LoopBreak {
 // Always on: posts JobsChanged when a background command starts or ends.
 [[nodiscard]] Sub jobs_list_sub();
 // While the panel is open: the newest output of these commands (id -> log
-// file), as it grows.
-[[nodiscard]] Sub job_logs_sub(std::map<std::string, std::string> files);
+// file), as it grows. `full`: the whole log (bg_jobs::log_text), for the
+// output viewer; otherwise the panel's few newest lines.
+[[nodiscard]] Sub job_logs_sub(std::map<std::string, std::string> files, bool full = false);
 // Stop a background command for the user (tools::bg_jobs::stop_by_user).
 [[nodiscard]] Cmd job_stop(std::string id);
 // While the user is inside agent `id`: its transcript, as it changes.
