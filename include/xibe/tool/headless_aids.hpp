@@ -61,7 +61,7 @@ private:
 // the full one was 30% of the wall clock and the brief one solved as many
 // (Terminal-Bench 2, 20 quick tasks x3). On longer runs the full one is
 // 4-7% of the time, and the brief one tended to confirm without checking:
-// 31/47 solved against 35/47 on 24 harder tasks.
+// 31/48 solved against 35/48 on 24 harder tasks.
 [[nodiscard]] bool brief_review(std::chrono::seconds elapsed, int turns);
 
 // Is the reply to that review the bare confirmation it asks for when
