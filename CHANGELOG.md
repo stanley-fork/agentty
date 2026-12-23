@@ -47,6 +47,12 @@ All notable changes to xibe (called agentty up to 0.9.77). Versions follow [SemV
   on a result it says it couldn't check is sent back once to find a check.
   `XIBE_RUN_PROBE=0`, `XIBE_RUN_REVIEW=0` and `XIBE_RUN_PERSIST=0` turn
   these off.
+- **Shell commands that only look run at the same time.** A model that
+  opens with `ls`, `git log`, `grep ... | head` and `find ...` in one turn
+  used to wait for each in turn. Lines made only of such commands now run
+  beside each other and beside `read` and `grep`, in the TUI, subagents
+  and `xibe run`. Anything that writes, builds, redirects to a file,
+  changes directory or can't be parsed keeps its place in the order.
 
 ### Fixed
 - **`xibe run` in a container no longer refuses installer pipes.** The

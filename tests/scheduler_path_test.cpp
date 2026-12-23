@@ -155,6 +155,37 @@ TEST_CASE("scheduler path") {
               && !has(d.promote, 1), promoted_str(d.promote));
     }
 
+    // (g2) Shell lines that only look run together, and beside reads.
+    {
+        std::vector<ToolUse> b = {
+            pending("shell", {{"command", "ls -la"}}),
+            pending("shell", {{"command", "git log --oneline | head -5"}}),
+            pending("read", {{"path", "a.cpp"}}),
+        };
+        auto d = schedule_parallel_batch(b);
+        expect("read-only shells run together", d.promote.size() == 3, promoted_str(d.promote));
+    }
+
+    // (g3) They never pass a call still waiting, and hold writers back.
+    {
+        std::vector<ToolUse> b = {
+            pending("read", {{"path", "a.cpp"}}),
+            pending("shell", {{"command", "make > log"}}),
+            pending("shell", {{"command", "cat log"}}),
+        };
+        auto d = schedule_parallel_batch(b);
+        expect("a read-only shell doesn't overtake a build",
+               d.promote.size() == 1 && has(d.promote, 0), promoted_str(d.promote));
+    }
+    {
+        std::vector<ToolUse> b = {
+            running("shell", {{"command", "cat a.cpp"}}),
+            pending("write", {{"file_path", "a.cpp"}, {"content", "x"}}),
+        };
+        auto d = schedule_parallel_batch(b);
+        expect("a write waits for a read-only shell", d.promote.empty(), promoted_str(d.promote));
+    }
+
     // (h) Blind writer (no extractable path) → exclusive, serialises.
     {
         std::vector<ToolUse> b = {

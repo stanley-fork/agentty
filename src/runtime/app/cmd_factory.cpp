@@ -61,6 +61,7 @@
 #include "xibe/tool/spec.hpp"
 #include "xibe/tool/tool.hpp"
 #include "xibe/tool/util/fs_helpers.hpp"
+#include "xibe/tool/util/shell_reads.hpp"
 #include "xibe/tool/util/utf8.hpp"   // safe_utf8_cut: trims the title prompt
 #include "xibe/io/persistence.hpp"
 #include "xibe/foreign/sessions.hpp"
@@ -2343,8 +2344,17 @@ SchedDecision schedule_parallel_batch(const std::vector<ToolUse>& batch) {
     // Scheduling metadata is carried by every ToolDef, including dynamic MCP
     // tools. Resolve once against the generation-stable catalog; unknown tools
     // still fail closed as Exec.
-    auto effects_of = [](const ToolName& n) -> tools::EffectSet {
-        if (const auto def = tools::find(n.value))
+    // A shell line that only looks (`ls`, `git log`, `grep | head`) schedules
+    // as a read of an unknown path: beside other reads, never beside a writer.
+    auto shell_reads = [](const ToolUse& tc) {
+        if (tc.name.value != "shell" || !tc.args.is_object()) return false;
+        const auto it = tc.args.find("command");
+        return it != tc.args.end() && it->is_string()
+            && tools::util::shell_only_reads(it->get_ref<const std::string&>());
+    };
+    auto effects_of = [&](const ToolUse& tc) -> tools::EffectSet {
+        if (shell_reads(tc)) return tools::EffectSet{tools::Effect::ReadFs};
+        if (const auto def = tools::find(tc.name.value))
             return def->scheduling_effects;
         return tools::EffectSet{tools::Effect::Exec};
     };
@@ -2354,7 +2364,7 @@ SchedDecision schedule_parallel_batch(const std::vector<ToolUse>& batch) {
     auto note = [&](const ToolUse& tc, tools::EffectSet fx) {
         active_effects |= fx;
         auto ps = tc_paths(tc);
-        if (fx.has(tools::Effect::Exec)
+        if (fx.has(tools::Effect::Exec) || shell_reads(tc)
             || (fx.has(tools::Effect::WriteFs) && (!ps || ps->empty())))
             active_unbounded = true;
         if (ps) for (auto& p : *ps) active_paths.push_back(std::move(p));
@@ -2373,7 +2383,7 @@ SchedDecision schedule_parallel_batch(const std::vector<ToolUse>& batch) {
     };
     // Seed with whatever's already running.
     for (const auto& tc : batch)
-        if (tc.is_running()) note(tc, effects_of(tc.name));
+        if (tc.is_running()) note(tc, effects_of(tc));
     // Greedily promote pending/approved calls in submission order.
     //
     // A WAIT (process_poll, or a shell whose command sleeps) never runs
@@ -2402,6 +2412,7 @@ SchedDecision schedule_parallel_batch(const std::vector<ToolUse>& batch) {
         return tc.name.value.starts_with("process_");
     };
     bool proc_open = false;   // an earlier process_* call hasn't finished
+    bool held = false;        // an earlier call was left pending
     SchedDecision out;
     for (std::size_t i = 0; i < batch.size(); ++i) {
         const auto& tc = batch[i];
@@ -2413,8 +2424,10 @@ SchedDecision schedule_parallel_batch(const std::vector<ToolUse>& batch) {
         if (proc && proc_open) continue;    // waits for the earlier process call
         const bool wait = is_wait(tc);
         if (wait && wait_active) break;     // keep waits in order, one at a time
-        const auto want = effects_of(tc.name);
-        if (!can_run(tc, want)) {
+        const auto want = effects_of(tc);
+        // `make > log` still pending: a later `cat log` waits for it.
+        if ((held && tc.name.value == "shell") || !can_run(tc, want)) {
+            held = true;
             if (wait) break;                // a wait never overtakes
             if (proc) proc_open = true;
             continue;                       // stays pending; advances next kick

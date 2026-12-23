@@ -60,6 +60,7 @@
 #include "xibe/io/persistence.hpp"
 #include "xibe/io/run_threads.hpp"
 #include "xibe/tool/util/fs_helpers.hpp"
+#include "xibe/tool/util/shell_reads.hpp"
 #include "xibe/store/store.hpp"
 
 #include "xibe/mcp/client.hpp"   // mcp_resources / mcp_read_resource seams
@@ -3693,6 +3694,11 @@ public:
                 if (!def) return Wave::Stop;   // unknown effects: assume the worst
                 if (!subagent_tool_allowed(*def, type, stats)) return Wave::Pass;
                 if (tc.name.value.starts_with("process_")) return Wave::Stop;
+                if (tc.name.value == "shell" && tc.args.is_object())
+                    if (const auto c = tc.args.find("command");
+                        c != tc.args.end() && c->is_string()
+                        && tools::util::shell_only_reads(c->get_ref<const std::string&>()))
+                        return Wave::Join;   // `ls`, `git log`, `grep | head`
                 tools::EffectSet eff = def->effects;
                 if (const auto* sp = tools::spec::lookup(tc.name.value)) eff = sp->effects;
                 using tools::Effect;

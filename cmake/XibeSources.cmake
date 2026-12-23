@@ -211,6 +211,7 @@ set(XIBE_TOOL_SOURCES
     src/tool/util/arg_reader.cpp
     src/tool/util/partial_json.cpp
     src/tool/util/call_leak.cpp
+    src/tool/util/shell_reads.cpp
     src/tool/subagent.cpp
     src/tool/agent_jobs.cpp
     src/tool/detach.cpp
