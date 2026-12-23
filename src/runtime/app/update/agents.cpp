@@ -199,10 +199,17 @@ Cmd agents_update(Model& m, msg::AgentsMsg am) {
             // The main composer's draft waits for the way back out.
             std::string main_draft = m.ui.agent_view ? std::move(m.ui.agent_view->main_draft)
                                                      : std::move(m.ui.composer.text);
+            // Opened from inside another agent: Esc goes back to that one.
+            std::vector<std::string> back;
+            if (m.ui.agent_view) {
+                back = std::move(m.ui.agent_view->back);
+                back.push_back(m.ui.agent_view->id);
+            }
             reset_composer_draft(m.ui.composer);
             Model::UI::AgentView v;
             v.id         = e.id;
             v.path       = pa::ancestors(m.d.agents, e.id);
+            v.back       = std::move(back);
             v.thread.id  = ThreadId{e.id};
             v.live       = pa::find(m.d.agents, e.id)->state == pa::State::Running;
             v.main_draft = std::move(main_draft);
@@ -213,29 +220,41 @@ Cmd agents_update(Model& m, msg::AgentsMsg am) {
         },
         [&](CloseAgentView) -> Cmd {
             if (!m.ui.agent_view) return Cmd::none();
-            // One level up: to the agent that started this one, or home.
-            if (!m.ui.agent_view->path.empty()) {
-                const std::string parent = m.ui.agent_view->path.back();
-                if (pa::find(m.d.agents, parent)) {
-                    auto& v = *m.ui.agent_view;
-                    reset_composer_draft(m.ui.composer);
-                    v.id = parent;
-                    v.path.pop_back();
-                    v.thread = Thread{};
-                    v.thread.id = ThreadId{parent};
-                    v.rev = 0;
-                    v.queued.clear();
-                    v.scroll = {};
-                    v.live = pa::find(m.d.agents, parent)->state == pa::State::Running;
-                    return Cmd::none();
-                }
+            // Esc goes BACK: to the Background panel, on the row Enter was
+            // pressed on, over whatever was on screen then. It used to step
+            // "up" instead -- to the agent's parent, a view you may never
+            // have opened, or straight to the main screen with the list you
+            // came from gone.
+            const std::string left = m.ui.agent_view->id;
+            auto back = std::move(m.ui.agent_view->back);
+            // One since dropped from the list has no view to return to.
+            while (!back.empty() && !pa::find(m.d.agents, back.back())) back.pop_back();
+            if (!back.empty()) {
+                auto& v = *m.ui.agent_view;
+                const std::string to = std::move(back.back());
+                back.pop_back();
+                reset_composer_draft(m.ui.composer);
+                v.id   = to;
+                v.path = pa::ancestors(m.d.agents, to);
+                v.back = std::move(back);
+                v.thread = Thread{};
+                v.thread.id = ThreadId{to};
+                v.rev = 0;
+                v.queued.clear();
+                v.scroll = {};
+                v.live = pa::find(m.d.agents, to)->state == pa::State::Running;
+            } else {
+                std::string draft = std::move(m.ui.agent_view->main_draft);
+                m.ui.agent_view.reset();
+                reset_composer_draft(m.ui.composer);
+                m.ui.composer.text   = std::move(draft);
+                m.ui.composer.cursor = static_cast<int>(m.ui.composer.text.size());
+                // The window closes; the transcript under it never moved.
             }
-            std::string draft = std::move(m.ui.agent_view->main_draft);
-            m.ui.agent_view.reset();
-            reset_composer_draft(m.ui.composer);
-            m.ui.composer.text   = std::move(draft);
-            m.ui.composer.cursor = static_cast<int>(m.ui.composer.text.size());
-            // The window closes; the transcript under it never moved.
+            pn::Agents pane{};
+            pane.selected = pa::find(m.d.agents, left) ? left
+                                                       : pa::default_selection(m.d.agents, m.d.jobs);
+            m.ui.panel.descend(std::move(pane));
             return Cmd::none();
         },
         [&](AgentViewScroll e) -> Cmd {

@@ -103,7 +103,7 @@ Ask for something "in the background" and the agent starts a subagent that works
 
 :::clip background-subagent
 
-- **Go inside it.** [[Enter]] on its row in [[Ctrl+D]] opens its whole conversation as it happens. Type to send it a message. [[Esc]] comes back and leaves it running.
+- **Go inside it.** [[Enter]] on its row in [[Ctrl+D]] opens its whole conversation as it happens. Type to send it a message. [[Esc]] goes back to the list, on its row, and leaves it running.
 - **Its report arrives by itself**, as a `↙ BACKGROUND` card, and the agent reads it.
 - **A subagent the agent is waiting on** can be moved there: [[Ctrl+B]], or [[b]] on its row.
 

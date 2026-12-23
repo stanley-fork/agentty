@@ -823,13 +823,17 @@ struct Model {
         // Inside a subagent (#156): the screen shows ITS conversation with
         // the same transcript UI, and the composer talks to it. Engaged
         // while viewing; `thread` is its live transcript (AgentTranscript),
-        // `path` the agents above it (outermost first) for the breadcrumb
-        // and for Esc, which steps up one level. `queued` are messages the
+        // `path` the agents above it (outermost first) for the breadcrumb.
+        // `back` is the way out: the agents whose view this one was opened
+        // over, oldest first. Esc returns to the Background panel on this
+        // agent's row, over the view it was opened from (the last of
+        // `back`, or the main screen). `queued` are messages the
         // user sent that it hasn't read yet; `main_draft` is the main
         // composer's text, given back on the way out.
         struct AgentView {
             std::string              id;
             std::vector<std::string> path;
+            std::vector<std::string> back;
             Thread                   thread;
             bool                     live = false;
             std::uint64_t            rev = 0;

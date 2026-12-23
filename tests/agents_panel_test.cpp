@@ -64,6 +64,12 @@ void install_stub_deps() {
 
 bool has(const std::string& s, std::string_view n) { return s.find(n) != std::string::npos; }
 
+bool pa_has(const std::vector<aj::Info>& agents, const std::string& id) {
+    for (const auto& a : agents)
+        if (a.id == id) return true;
+    return false;
+}
+
 std::string frame(const Model& m, int w = 100) {
     auto out = maya::render_to_string(ui::agents_panel(m), w);
     if (std::getenv("XIBE_SHOW_FRAMES")) std::printf("%s\n\n", out.c_str());
@@ -330,11 +336,19 @@ TEST_CASE("agents: going inside an agent shows its conversation, and Esc comes b
     CHECK_FALSE(c3.is_none());
     CHECK(m3.d.current.messages.empty());               // nothing went to the main thread
 
-    // Esc steps back out and gives the main draft back.
+    // Esc goes back to the list it was opened from, on its row, and gives
+    // the main draft back.
     auto [m4, c4] = app::update(std::move(m3), Msg{CloseAgentView{}});
     CHECK_FALSE(m4.ui.agent_view);
     CHECK(m4.ui.composer.text == "half-written main draft");
     CHECK(c4.is_none());                                // the window closes; nothing else moves
+    REQUIRE(m4.ui.panel.get<pn::Agents>());
+    CHECK(m4.ui.panel.get<pn::Agents>()->selected == "sa-1b1a8");
+    CHECK(has(frame(m4), "Map the auth flow"));
+    // And Esc there closes it: the main screen, as before any of this.
+    auto [m5, c5] = app::update(std::move(m4), Msg{CloseAgents{}});
+    CHECK_FALSE(m5.ui.panel.get<pn::Agents>());
+    CHECK_FALSE(m5.ui.agent_view);
 }
 
 TEST_CASE("agents: the window scrolls through a long agent conversation") {
@@ -478,7 +492,7 @@ TEST_CASE("agents: writing to a finished agent carries it on") {
     CHECK(has(m5.s.status, "has finished"));
 }
 
-TEST_CASE("agents: Esc inside a nested agent goes up to its parent") {
+TEST_CASE("agents: Esc goes back the way you came, never to a view you didn't open") {
     install_stub_deps();
     auto agents = sample();
     aj::Info kid;
@@ -486,6 +500,13 @@ TEST_CASE("agents: Esc inside a nested agent goes up to its parent") {
     kid.title = "Check the parser"; kid.state = aj::State::Running;
     kid.started = std::chrono::steady_clock::now();
     agents.push_back(kid);
+    const auto selected = [](const Model& m) {
+        const auto* p = m.ui.panel.get<pn::Agents>();
+        return p ? p->selected : std::string{"(no panel)"};
+    };
+
+    // Straight into a nested agent from the list on the main screen. Esc
+    // used to open its parent's conversation, which was never on screen.
     Model m;
     auto [m0, c0] = app::update(std::move(m), Msg{AgentsChanged{agents}});
     auto [m1, c1] = app::update(std::move(m0), Msg{OpenAgentView{"sa-kid"}});
@@ -493,13 +514,51 @@ TEST_CASE("agents: Esc inside a nested agent goes up to its parent") {
     CHECK(m1.ui.agent_view->path == std::vector<std::string>{"sa-1b1a8"});
     CHECK(has(screen(m1), "\xe2\x97\x86 explorer \xe2\x80\xba reviewer"));   // the way in
     auto [m2, c2] = app::update(std::move(m1), Msg{CloseAgentView{}});
-    REQUIRE(m2.ui.agent_view);
-    CHECK(m2.ui.agent_view->id == "sa-1b1a8");
-    auto [m3, c3] = app::update(std::move(m2), Msg{CloseAgentView{}});
+    CHECK_FALSE(m2.ui.agent_view);                    // not the parent's view
+    CHECK(selected(m2) == "sa-kid");                  // the list, on its row
+    auto [m3, c3] = app::update(std::move(m2), Msg{CloseAgents{}});
     CHECK_FALSE(m3.ui.agent_view);
+    CHECK(selected(m3) == "(no panel)");
+
+    // Into one agent, then from inside it into another: each Esc undoes
+    // one step. view B -> list over A -> A -> list over main -> main.
+    auto [a1, d1] = app::update(std::move(m3), Msg{OpenAgentView{"sa-1b1a8"}});
+    auto [a2, d2] = app::update(std::move(a1), Msg{OpenAgents{}});
+    REQUIRE(a2.ui.agent_view);                        // the list opens over the agent
+    auto [a3, d3] = app::update(std::move(a2), Msg{OpenAgentView{"sa-kid"}});
+    REQUIRE(a3.ui.agent_view);
+    CHECK(a3.ui.agent_view->id == "sa-kid");
+    CHECK(selected(a3) == "(no panel)");
+    auto [a4, d4] = app::update(std::move(a3), Msg{CloseAgentView{}});
+    REQUIRE(a4.ui.agent_view);
+    CHECK(a4.ui.agent_view->id == "sa-1b1a8");        // what was under the list
+    CHECK(selected(a4) == "sa-kid");
+    auto [a5, d5] = app::update(std::move(a4), Msg{CloseAgents{}});
+    REQUIRE(a5.ui.agent_view);
+    CHECK(a5.ui.agent_view->id == "sa-1b1a8");
+    CHECK(selected(a5) == "(no panel)");
+    auto [a6, d6] = app::update(std::move(a5), Msg{CloseAgentView{}});
+    CHECK_FALSE(a6.ui.agent_view);
+    CHECK(selected(a6) == "sa-1b1a8");
+    auto [a7, d7] = app::update(std::move(a6), Msg{CloseAgents{}});
+    CHECK_FALSE(a7.ui.agent_view);
+    CHECK(selected(a7) == "(no panel)");
+
+    // The agent you were inside rolled off the list meanwhile: the list
+    // still opens, on a row that exists.
+    auto [g1, e1] = app::update(std::move(a7), Msg{OpenAgentView{"sa-kid"}});
+    agents.pop_back();
+    auto [g2, e2] = app::update(std::move(g1), Msg{AgentsChanged{agents}});
+    auto [g3, e3] = app::update(std::move(g2), Msg{CloseAgentView{}});
+    CHECK_FALSE(g3.ui.agent_view);
+    REQUIRE(g3.ui.panel.get<pn::Agents>());
+    CHECK(pa_has(agents, selected(g3)));
 
     // The tree: the reviewer sits under the explorer.
-    auto [m4, c4] = app::update(std::move(m3), Msg{OpenAgents{}});
+    agents.push_back(kid);
+    Model t;
+    auto [t0, f0] = app::update(std::move(t), Msg{AgentsChanged{agents}});
+    auto [m4, c4] = app::update(std::move(t0), Msg{OpenAgents{}});
     const auto f = frame(m4);
     CHECK(has(f, "\xe2\x94\x94\xe2\x94\x80 reviewer"));
 }
@@ -822,9 +881,10 @@ TEST_CASE("background panel: Enter on a command opens all of its output, live") 
     CHECK(tool_output::entry_key(o->entries[static_cast<std::size_t>(o->index)]) == "proc-2");
     CHECK_FALSE(o->entries[static_cast<std::size_t>(o->index)].is_live);
     CHECK(has(o->entries[static_cast<std::size_t>(o->index)].output, "line 400;"));
-    // Esc: back to the panel, not to the list of outputs.
+    // Esc: back to the panel, on its row, not to the list of outputs.
     m = step(std::move(m), Msg{CloseToolOutput{}});
-    CHECK(m.ui.panel.get<pn::Agents>());
+    REQUIRE(m.ui.panel.get<pn::Agents>());
+    CHECK(m.ui.panel.get<pn::Agents>()->selected == "proc-2");
 }
 
 TEST_CASE("output viewer: background commands are pinned on top, and never take the cursor") {

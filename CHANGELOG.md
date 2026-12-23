@@ -125,6 +125,13 @@ All notable changes to xibe (called agentty up to 0.9.77). Versions follow [SemV
   it says why instead of "nothing is running".
   [Background work](https://xibe.ai/docs/background) explains all of it on
   one page.
+- **Esc inside a subagent goes back to the list.** Enter on an agent in
+  Ctrl+D takes you inside it; Esc now returns to Ctrl+D with that agent
+  still selected, and Esc again closes it, the same way back as from a
+  command's output. It used to drop you on the main screen with the list
+  gone, or, for a subagent's own subagent, into its parent's conversation,
+  which you had never opened. Opening one agent from inside another is
+  undone a step at a time.
 
 ### Fixed
 - **Esc stops what the turn is running.** Pressing Esc while a tool ran
