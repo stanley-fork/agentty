@@ -301,6 +301,11 @@ TEST_CASE("background: Ctrl+B moves the call and lets in what's queued") {
     // The agent's next step starts a moment later; the toast keeps its seconds.
     m = send(std::move(m), Msg{StreamStarted{}});
     CHECK(m.s.status.find("moved to the background") != std::string::npos);
+    // So does it when the thread gets its name in the same second.
+    m.d.current.id = ThreadId{"t-bg"};
+    m = send(std::move(m), Msg{ThreadTitleGenerated{ThreadId{"t-bg"}, "Run the tests"}});
+    CHECK(m.d.current.title == "Run the tests");
+    CHECK(m.s.status.find("moved to the background") != std::string::npos);
     // A retry notice is about the connection, so a live stream retires it.
     m.s.status = "retrying (upstream cut off)\xe2\x80\xa6";
     m = send(std::move(m), Msg{StreamStarted{}});

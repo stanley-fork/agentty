@@ -878,7 +878,13 @@ Cmd thread_list_update(Model& m, msg::ThreadListMsg tm) {
             }
             m.d.current.title       = title;
             m.d.current.auto_titled = true;
-            // Say so: the name changed under you, and /rename changes it.
+            // Say so: the name changed under you, and /rename changes it. But
+            // not over a toast still answering something you did (Ctrl+B a
+            // moment ago): that one is news, and the title is in the bar
+            // either way.
+            if (!m.s.status.empty() && m.s.status_until.time_since_epoch().count() != 0
+                && m.s.status_until > m.now)
+                return save_current(m);
             auto toast = set_status_toast(m, "named this chat \"" + title + "\" \xc2\xb7 /rename to change");
             return Cmd::batch(save_current(m), std::move(toast));
         },
