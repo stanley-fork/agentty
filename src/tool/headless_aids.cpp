@@ -77,7 +77,11 @@ std::optional<std::string> time_check(std::chrono::seconds elapsed, std::chrono:
     return out;
 }
 
-std::string completion_review(std::string_view task) {
+bool brief_review(std::chrono::seconds elapsed, int turns) {
+    return elapsed < std::chrono::seconds(60) && turns <= 8;
+}
+
+std::string completion_review(std::string_view task, bool brief) {
     std::string out =
         "[xibe] Before you finish, check the work against the task once more; an automated "
         "check grades the final state of the machine, and nothing can be changed after you "
@@ -87,18 +91,23 @@ std::string completion_review(std::string_view task) {
            "- Every requirement is met as written: exact paths, file and function names, output "
            "format, and every case the task lists.\n"
            "- You verified it by running it (the tests, the program on the task's example, or a "
-           "check you wrote) and reading the output, not by rereading your code. A check you "
-           "already ran on the final version counts; don't run it again.\n"
+           "check you wrote) and reading the output, not by rereading your code.";
+    if (brief) out += " A check you already ran on the final version counts; don't run it again.";
+    out += "\n"
            "- It holds beyond the example: other inputs, sizes and values the task allows; "
            "nothing hard-coded to the one sample you saw.\n"
            "- The machine is in the state the task asks for: services it needs are running, "
            "files it names exist, input files it gave you are as they were unless it asked you "
            "to change them (graders often rerun your solution on them), scratch files, binaries "
            "and build output you made in the task's directories are gone unless it asked for "
-           "them, and nothing you changed outside the task's scope is left broken.\n"
-           "If anything is missing or unverified, fix it now, then write your final message "
-           "again in full, fix included. If this check needed no fix, reply with only the word "
-           "CONFIRMED and no tool calls; your last message stands as the final one.";
+           "them, and nothing you changed outside the task's scope is left broken.\n";
+    out += brief
+        ? "If anything is missing or unverified, fix it now, then write your final message "
+          "again in full, fix included. If this check needed no fix, reply with only the word "
+          "CONFIRMED and no tool calls; your last message stands as the final one."
+        : "If anything is missing or unverified, fix it now. If all of it holds, write your "
+          "final message again in full (what you changed, how you verified it), with no tool "
+          "calls.";
     return out;
 }
 

@@ -54,7 +54,15 @@ private:
 
 // The note sent once when a headless run first tries to finish: the task
 // again and the checklist to hold the work against.
-[[nodiscard]] std::string completion_review(std::string_view task);
+// `brief` lets it answer in one word when nothing needs fixing.
+[[nodiscard]] std::string completion_review(std::string_view task, bool brief);
+
+// Is this run short enough for the brief review? On a run under a minute
+// the full one was 30% of the wall clock and the brief one solved as many
+// (Terminal-Bench 2, 20 quick tasks x3). On longer runs the full one is
+// 4-7% of the time, and the brief one tended to confirm without checking:
+// 31/47 solved against 35/47 on 24 harder tasks.
+[[nodiscard]] bool brief_review(std::chrono::seconds elapsed, int turns);
 
 // Is the reply to that review the bare confirmation it asks for when
 // nothing changed ("CONFIRMED")? Then the run keeps the final message it

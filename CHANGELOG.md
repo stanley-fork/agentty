@@ -35,10 +35,11 @@ All notable changes to xibe (called agentty up to 0.9.77). Versions follow [SemV
   task back with a checklist (requirements as written, verified by running,
   holds beyond the example, inputs left as they were, no stray build output)
   and one more chance to
-  fix what's missing. When all of it holds, it answers that checklist
-  with a bare CONFIRMED and keeps the message it already wrote, instead of
-  writing it again; on Claude models that take per-message effort the
-  review thinks at low effort until it edits something or a check fails.
+  fix what's missing. A run that got there in under a minute and 8 turns
+  gets a brief version: when all of it holds, it answers with a bare
+  CONFIRMED and keeps the message it already wrote, and on Claude models
+  that take per-message effort it thinks at low effort until it edits
+  something or a check fails.
   It is told to wait on a long job's exit or output, not a guessed
   `sleep 300`. A run that says it gave up ("the task is not
   complete") with at least 5 minutes and a quarter of its clock left is

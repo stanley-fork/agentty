@@ -4154,11 +4154,15 @@ public:
                     }();
                     if (acted) {
                         review_gated = true;
-                        review_draft = thread.messages.back().text;
-                        if (stats) stats->light_review = true;
+                        const bool brief = tools::headless::brief_review(
+                            std::chrono::duration_cast<std::chrono::seconds>(
+                                std::chrono::steady_clock::now() - run_started),
+                            turns);
+                        if (brief) review_draft = thread.messages.back().text;
+                        if (stats) stats->light_review = brief;
                         Message note;
                         note.role = Role::User;
-                        note.text = tools::headless::completion_review(sreq.prompt);
+                        note.text = tools::headless::completion_review(sreq.prompt, brief);
                         thread.messages.push_back(std::move(note));
                         continue;
                     }

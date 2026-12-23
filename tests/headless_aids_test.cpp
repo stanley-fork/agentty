@@ -88,11 +88,25 @@ TEST_CASE("time checks: at half and three quarters, once each, not for short run
 }
 
 TEST_CASE("completion review: carries the task and the checklist") {
-    const auto note = hl::completion_review("Write the answer to /app/out.txt");
+    const auto note = hl::completion_review("Write the answer to /app/out.txt", false);
     CHECK(note.find("<task>\nWrite the answer to /app/out.txt\n</task>") != std::string::npos);
     CHECK(note.find("exact paths") != std::string::npos);
     CHECK(note.find("by running it") != std::string::npos);
     CHECK(note.find("build output you made in the task's directories") != std::string::npos);
+    CHECK(note.find("by rereading your code.\n- It holds") != std::string::npos);
+    CHECK(note.find("write your final message again in full") != std::string::npos);
+    CHECK(note.find("CONFIRMED") == std::string::npos);
+}
+
+TEST_CASE("completion review: only a short run gets the one-word way out") {
+    using std::chrono::seconds;
+    CHECK(hl::brief_review(seconds(20), 5));
+    CHECK(hl::brief_review(seconds(59), 8));
+    CHECK_FALSE(hl::brief_review(seconds(60), 5));
+    CHECK_FALSE(hl::brief_review(seconds(20), 9));
+    const auto note = hl::completion_review("Write the answer to /app/out.txt", true);
+    CHECK(note.find("exact paths") != std::string::npos);
+    CHECK(note.find("already ran on the final version counts") != std::string::npos);
     CHECK(note.find("reply with only the word CONFIRMED") != std::string::npos);
 }
 
