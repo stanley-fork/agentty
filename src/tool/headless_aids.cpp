@@ -241,6 +241,53 @@ namespace {
 
 }  // namespace
 
+std::string package_notes(const fs::path& root) {
+    std::string out;
+    std::error_code ec;
+    {
+        std::ifstream in(root / "etc/os-release");
+        std::string line;
+        while (std::getline(in, line)) {
+            if (!line.starts_with("PRETTY_NAME=")) continue;
+            std::string v = line.substr(12);
+            if (v.size() >= 2 && (v.front() == '"' || v.front() == '\'')) v = v.substr(1, v.size() - 2);
+            if (!v.empty()) out += "os: " + v + '\n';
+            break;
+        }
+    }
+    if (fs::is_regular_file(root / "usr/bin/apt-get", ec)) {
+        bool fetched = false;
+        for (fs::directory_iterator it(root / "var/lib/apt/lists", ec), end; !ec && it != end;
+             it.increment(ec))
+            if (it->path().filename().string().find("_Packages") != std::string::npos) {
+                fetched = true;
+                break;
+            }
+        if (!fetched)
+            out += "apt: package lists are empty; run `apt-get update` once before the first "
+                   "`apt-get install`\n";
+    }
+    ec.clear();
+    for (const char* lib : {"usr/lib", "usr/local/lib"}) {
+        bool managed = false;
+        for (fs::directory_iterator it(root / lib, ec), end; !ec && it != end; it.increment(ec)) {
+            const auto n = it->path().filename().string();
+            std::error_code e2;
+            if (n.starts_with("python3") && fs::exists(it->path() / "EXTERNALLY-MANAGED", e2)) {
+                managed = true;
+                break;
+            }
+        }
+        ec.clear();
+        if (managed) {
+            out += "pip: the system Python is externally managed (PEP 668); `pip install` needs "
+                   "`--break-system-packages`, or use a venv\n";
+            break;
+        }
+    }
+    return out;
+}
+
 std::string environment_probe(const fs::path& cwd) {
     std::string out = "<environment-probe>\n";
     std::error_code ec;
@@ -319,6 +366,7 @@ std::string environment_probe(const fs::path& cwd) {
     out += ::geteuid() == 0 ? "user: root (installing packages works without sudo)\n"
                             : "user: not root\n";
 #endif
+    out += package_notes(fs::path{"/"});
     out += "</environment-probe>";
     return out;
 }

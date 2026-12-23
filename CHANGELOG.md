@@ -27,7 +27,8 @@ All notable changes to xibe (called agentty up to 0.9.77). Versions follow [SemV
   `scripts/harbor/README.md`.
 - **`xibe run` works the way the top Terminal-Bench harnesses do.** Its
   first message carries a probe of the machine (the cwd's files, which
-  common tools are installed and which are missing, CPUs, memory, disk, GPU),
+  common tools are installed and which are missing, CPUs, memory, disk, GPU,
+  the distro, whether `apt-get update` or `--break-system-packages` is needed),
   so it doesn't spend its first turns on `ls` and `which python3`. It gets
   a time check at half and three quarters of its `--timeout`. And the first
   time it tries to finish after changing or running something, it gets the

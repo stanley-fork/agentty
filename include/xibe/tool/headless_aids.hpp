@@ -83,4 +83,10 @@ private:
 // which are not), CPUs, memory, free disk, GPU devices, user.
 [[nodiscard]] std::string environment_probe(const std::filesystem::path& cwd);
 
+// The probe's OS and package-manager lines, read under `root`: the
+// distro, apt lists that were never fetched (`apt-get install` fails until
+// `apt-get update`), and a system Python that refuses pip (PEP 668). Runs
+// spent a failed install and a retry on each.
+[[nodiscard]] std::string package_notes(const std::filesystem::path& root);
+
 }  // namespace xibe::tools::headless

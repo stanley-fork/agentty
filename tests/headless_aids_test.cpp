@@ -151,3 +151,26 @@ TEST_CASE("environment probe: lists the cwd, tools and machine without spawning"
     CHECK(p.find("on PATH: ") != std::string::npos);
     CHECK(p.ends_with("</environment-probe>"));
 }
+
+TEST_CASE("environment probe: names the OS, unfetched apt lists and PEP 668") {
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / "xibe_pkg_probe_test";
+    fs::remove_all(root);
+    fs::create_directories(root / "etc");
+    fs::create_directories(root / "usr/bin");
+    fs::create_directories(root / "var/lib/apt/lists/partial");
+    fs::create_directories(root / "usr/lib/python3.12");
+    std::ofstream(root / "etc/os-release") << "NAME=\"Ubuntu\"\nPRETTY_NAME=\"Ubuntu 24.04.3 LTS\"\n";
+    std::ofstream(root / "usr/bin/apt-get") << "x";
+    std::ofstream(root / "usr/lib/python3.12/EXTERNALLY-MANAGED") << "x";
+    const auto bare = hl::package_notes(root);
+    CHECK(bare.find("os: Ubuntu 24.04.3 LTS\n") != std::string::npos);
+    CHECK(bare.find("run `apt-get update` once") != std::string::npos);
+    CHECK(bare.find("--break-system-packages") != std::string::npos);
+
+    std::ofstream(root / "var/lib/apt/lists/archive.ubuntu.com_ubuntu_dists_noble_main_binary-amd64_Packages") << "x";
+    fs::remove(root / "usr/lib/python3.12/EXTERNALLY-MANAGED");
+    const auto ready = hl::package_notes(root);
+    fs::remove_all(root);
+    CHECK(ready == "os: Ubuntu 24.04.3 LTS\n");
+}
