@@ -8,6 +8,7 @@
 // renderer so their error is shown, while edit/write/bash/task retain their
 // specialized output whenever it is meaningful.
 
+#include "xibe/runtime/view/thread/turn/agent_timeline/background_card.hpp"
 #include "xibe/runtime/view/thread/turn/agent_timeline/tool_body_preview.hpp"
 
 #include <maya/runtime.hpp>
@@ -295,7 +296,7 @@ maya::ToolBodyPreview::Config tool_body_preview_config(
     }
     if (n == "bash" || n == "shell" || n == "diagnostics" || n == "test"
         || n == "process_start" || n == "process_poll"
-        || n == "process_stop") {
+        || n == "process_stop" || n == kBackgroundJob) {
         // The process_* trio IS terminal output — tail-heavy, ANSI-laden,
         // same reading question as bash ("what did it print / did it
         // fail?"), so it shares BashOutput's structured-extraction chain
@@ -307,6 +308,9 @@ maya::ToolBodyPreview::Config tool_body_preview_config(
         // rows and lost the tail-oriented window -- strip_bash_output_fence
         // exists and was simply never reached.
         detail::bash_body(tc, out);
+        // Nothing printed: the header says it all. The fallback would show
+        // the raw reply, which is the tool's notes to the model.
+        if (n == kBackgroundJob || !session_reply(tc).state.empty()) return out;
         generic_lifecycle_body(tc, out);
         return out;
     }

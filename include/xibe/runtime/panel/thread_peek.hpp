@@ -6,6 +6,7 @@
 #include <string>
 #include <vector>
 
+#include "xibe/tool/bg_notice.hpp"
 #include "xibe/domain/conversation.hpp"
 
 namespace xibe::ui {
@@ -31,6 +32,7 @@ inline void peek_lines_of(const Message& msg, PeekTurn& out,
     const bool user = msg.typed_by_user();
     if (!user && msg.role != Role::Assistant) return;
     if (msg.smart_routing || msg.is_proactive_context()) return;
+    if (user && tools::bg_notice::is_notice(msg.text)) return;   // nobody typed it
     const std::string who = user ? "you" : std::string{agent};
     bool first = true;
     int blank = 0;

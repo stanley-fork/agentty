@@ -4,6 +4,7 @@
 // (widget render) can link against it without dragging widget headers.
 
 #include "xibe/runtime/view/thread/turn/agent_timeline/tool_args.hpp"
+#include "xibe/tool/bg_notice.hpp"
 #include <maya/core/anim_clock.hpp>   // anim_now: the frame clock
 
 #include <chrono>
@@ -196,6 +197,10 @@ int parse_exit_code(std::string_view output) {
 
 std::string_view card_output(const ToolUse& tc) {
     std::string_view out = tc.output();
+    // Background jobs that ended meanwhile report in front of the result;
+    // they get cards of their own (background_card.hpp).
+    if (out.starts_with(tools::bg_notice::kJob))
+        out.remove_prefix(tools::bg_notice::parse_prefix(out).used);
     const auto desc = pick_arg(tc.args, {"display_description", "description"});
     if (!desc.empty() && out.starts_with(desc)
         && (out.size() == desc.size() || out[desc.size()] == '\n'))

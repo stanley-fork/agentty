@@ -215,6 +215,7 @@ set(XIBE_TOOL_SOURCES
     src/tool/subagent.cpp
     src/tool/agent_jobs.cpp
     src/tool/bg_jobs.cpp
+    src/tool/bg_notice.cpp
     src/tool/detach.cpp
     src/tool/agent_resume.cpp
     src/tool/skills.cpp
@@ -309,6 +310,7 @@ set(XIBE_RUNTIME_NOMAIN_SOURCES
     src/runtime/view/thread/turn/agent_timeline/web_fetch_body.cpp
     src/runtime/view/thread/turn/agent_timeline/list_body.cpp
     src/runtime/view/thread/turn/agent_timeline/task_body.cpp
+    src/runtime/view/thread/turn/agent_timeline/background_card.cpp
     src/runtime/view/agent_report.cpp
     src/runtime/view/thread/turn/agent_timeline/todo_body.cpp
     src/runtime/view/thread/turn/agent_timeline/tool_body_preview.cpp

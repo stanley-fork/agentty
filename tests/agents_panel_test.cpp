@@ -491,7 +491,12 @@ TEST_CASE("agents: a report lands as an Agent report card, not a user bubble") {
     CHECK_FALSE(cfg.from_user);
     const auto out = maya::render_to_string(maya::Turn{cfg}.build(), 100);
     if (std::getenv("XIBE_SHOW_FRAMES")) std::printf("%s\n", out.c_str());
-    CHECK(has(out, "explorer finished \xc2\xb7 Map the auth flow \xc2\xb7 3m 12s"));
+    // The same card a subagent gets in the foreground.
+    CHECK(has(out, "Agent"));
+    CHECK(has(out, "explorer"));
+    CHECK(has(out, "Map the auth flow"));
+    CHECK(has(out, "9 turns"));
+    CHECK(has(out, "3m12s"));
     CHECK(has(out, "also check the refresh path"));
     CHECK(has(out, "You told it while it ran:"));   // the reader is "the user"
     CHECK_FALSE(has(out, "The user messaged"));

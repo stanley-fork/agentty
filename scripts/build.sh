@@ -2,6 +2,7 @@
 # scripts/build.sh — the safe way to build xibe.
 #
 #   scripts/build.sh                      # configure (debug preset) if needed, build at -j12
+#   scripts/build.sh --preset fast        # the dev loop: clang, -O0, precompiled Model; build-fast/
 #   scripts/build.sh --preset release     # (re)configure as release, then build
 #   scripts/build.sh -- --target xibe  # args after -- go to `cmake --build`
 #   scripts/build.sh -- -j8               # an explicit -j / --parallel wins
@@ -34,10 +35,16 @@ while [ $# -gt 0 ]; do
         --preset=*) preset=${1#*=}; explicit_preset=1; shift ;;
         -B) build_dir=$2; shift 2 ;;
         --) shift; break ;;
-        -h|--help) sed -n '2,23p' "$0"; exit 0 ;;
+        -h|--help) sed -n '2,24p' "$0"; exit 0 ;;
         *) break ;;
     esac
 done
+
+# `fast` has a tree of its own, and is configured once, not on every build.
+if [ "$preset" = fast ] && [ "$build_dir" = "$root/build" ]; then
+    build_dir="$root/build-fast"
+    [ ! -f "$build_dir/build.ninja" ] || explicit_preset=0
+fi
 
 case "$build_dir" in
     /*) ;;
@@ -54,6 +61,11 @@ done
 if [ "$has_jobs" = 0 ]; then
     set -- "$@" -j "${XIBE_BUILD_JOBS:-12}"
 fi
+
+# clang names its PCH on the command line; without these ccache won't cache a
+# file that uses one.
+CCACHE_SLOPPINESS="${CCACHE_SLOPPINESS:-pch_defines,time_macros,include_file_mtime,include_file_ctime}"
+export CCACHE_SLOPPINESS
 
 mkdir -p "$build_dir"
 # Per-tree by default. Point XIBE_BUILD_LOCK at one shared file to

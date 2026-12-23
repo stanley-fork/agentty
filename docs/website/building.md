@@ -42,7 +42,18 @@ scripts/build.sh -- --target xibe       # once (configures the debug preset), th
 ./build/xibe
 ```
 
-The plain-CMake equivalent is `cmake --preset debug` once, then
+With clang installed, `--preset fast` is quicker still when an edit reaches
+many files or you build the tests:
+
+```bash
+scripts/build.sh --preset fast -- --target xibe xibe_tests   # in build-fast/
+```
+
+It precompiles the headers nearly every file pays for (the model and its
+messages, already expanded), without optimization or debug info. A file that
+took 51 s of CPU and 1.3 GB takes 8 to 11 s and 0.6 GB.
+
+The plain-CMake equivalent of the first is `cmake --preset debug` once, then
 `cmake --build build --target xibe -j 12`.
 
 Pass `--target xibe`. Without it the build also makes every example,

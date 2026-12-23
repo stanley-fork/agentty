@@ -25,6 +25,20 @@
     },
 
     {
+      "name": "fast",
+      "displayName": "Fast dev loop (clang, -O0, Model/Msg precompiled), in its own tree",
+      "description": "5-6x less CPU per file than release and a third of the memory. Its own tree, so it never flips build/.",
+      "inherits": "debug",
+      "binaryDir": "${sourceDir}/build-fast",
+      "cacheVariables": {
+        "CMAKE_C_COMPILER": "clang",
+        "CMAKE_CXX_COMPILER": "clang++",
+        "CMAKE_CXX_FLAGS_DEBUG": "-O0",
+        "CMAKE_C_FLAGS_DEBUG": "-O1",
+        "XIBE_MODEL_PCH": "ON"
+      }
+    },
+    {
       "name": "debug-full",
       "displayName": "Debug + full DWARF — when you need `print localvar` in gdb",
       "inherits": "debug",
@@ -88,6 +102,10 @@
   ],
 
   "buildPresets": [
+    {
+      "name": "fast",
+      "configurePreset": "fast"
+    },
     { "name": "debug",      "configurePreset": "debug" },
     { "name": "debug-full", "configurePreset": "debug-full" },
     { "name": "dev",        "configurePreset": "dev" },

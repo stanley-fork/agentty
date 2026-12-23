@@ -4,6 +4,7 @@
 // streaming / tools. ComposerEnter / ComposerSubmit route through
 // detail::submit_message which handles the broader "kick a new turn" flow.
 
+#include "xibe/tool/bg_notice.hpp"
 #include "xibe/runtime/app/update.hpp"
 
 #include <algorithm>
@@ -239,7 +240,8 @@ std::vector<HistoryEntryRef> previous_user_texts(const Model& m) {
         // history recall — recalling one would paste the raw fenced block as
         // if the user had typed it.
         if (it->role == Role::User && !it->is_proactive_context() && !it->fork_note && !it->text.empty()
-            && !it->text.starts_with(goal::kMarker))
+            && !it->text.starts_with(goal::kMarker)
+            && !tools::bg_notice::is_notice(it->text))
             out.push_back({&it->text, &it->attachments});
     }
     return out;

@@ -240,6 +240,7 @@ bool task_body(const ToolUse& tc, maya::ToolBodyPreview::Config& out) {
     // A hard failure (provider error, cancel, stuck loop): say what happened
     // in words and what to try, then the last few steps. The raw banner is
     // already the header's reason, so it isn't repeated here.
+    const bool reported = tc.args.is_object() && tc.args.value("reported", false);
     if (tc.is_failed() && !partial) {
         std::string hint;
         if (raw.find("overloaded") != std::string_view::npos || raw.find("529") != std::string_view::npos
@@ -253,25 +254,28 @@ bool task_body(const ToolUse& tc, maya::ToolBodyPreview::Config& out) {
             hint = "It ran out of context. Split the task into smaller ones.";
         else if (raw.find("[subagent failed: ") != std::string_view::npos)
             hint = "The model call failed; the agent's work up to that point is below.";
-        if (hint.empty()) return true;   // the generic failure body owns it
-        std::string steps;
-        if (auto p = raw.find("Last steps:\n"); p != std::string_view::npos) {
-            std::string_view s = raw.substr(p + 12);
-            // keep the last 3 step lines
-            std::size_t cut = s.size();
-            for (int n = 0; n < 3 && cut > 0; ++n) {
-                const auto nl = s.rfind('\n', cut - 1);
-                cut = nl == std::string_view::npos ? 0 : nl;
+        // A background report is all the user gets: show what it holds.
+        if (hint.empty() && !reported) return true;   // the generic failure body owns it
+        if (!hint.empty()) {
+            std::string steps;
+            if (auto p = raw.find("Last steps:\n"); p != std::string_view::npos) {
+                std::string_view s = raw.substr(p + 12);
+                // keep the last 3 step lines
+                std::size_t cut = s.size();
+                for (int n = 0; n < 3 && cut > 0; ++n) {
+                    const auto nl = s.rfind('\n', cut - 1);
+                    cut = nl == std::string_view::npos ? 0 : nl;
+                }
+                steps = std::string{s.substr(cut == 0 ? 0 : cut + 1)};
+                while (!steps.empty() && steps.back() == '\n') steps.pop_back();
             }
-            steps = std::string{s.substr(cut == 0 ? 0 : cut + 1)};
-            while (!steps.empty() && steps.back() == '\n') steps.pop_back();
+            out.kind = Kind::CodeBlock;
+            out.text = hint + (steps.empty() ? "" : "\n" + steps);
+            out.text_color = text_primary;
+            out.colorize = true;
+            out.show_all = true;
+            return true;
         }
-        out.kind = Kind::CodeBlock;
-        out.text = hint + (steps.empty() ? "" : "\n" + steps);
-        out.text_color = text_primary;
-        out.colorize = true;
-        out.show_all = true;
-        return true;
     }
 
     std::string body = agent_report_markdown(raw, /*drop_steps=*/partial);

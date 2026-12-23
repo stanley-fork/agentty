@@ -14,6 +14,7 @@
 #include <utility>
 
 #include "xibe/runtime/view/palette.hpp"
+#include "xibe/runtime/view/thread/turn/agent_timeline/background_card.hpp"
 #include "xibe/runtime/view/thread/turn/agent_timeline/tool_args.hpp"
 
 namespace xibe::ui::detail {
@@ -34,6 +35,33 @@ bool bash_body(const ToolUse& tc, maya::ToolBodyPreview::Config& out) {
         return true;
     }
     if (tc.is_terminal()) {
+        const auto terminal_output = [&](std::string text, bool failed) {
+            text = clean_output(text);
+            if (text.empty()) return;
+            out.kind = Kind::BashOutput;
+            out.text = std::move(text);
+            out.text_color = text_primary;
+            out.failed = failed;
+        };
+        if (tc.name.value == kBackgroundJob) {
+            terminal_output(tc.output(), tc.is_failed() && !tc.args.value("stopped", false));
+            return true;
+        }
+        if (went_to_background(tc)) {
+            terminal_output(output_before_background(tc), false);
+            if (out.kind == Kind::BashOutput) return true;
+            // Past tense: the card is sealed and must stay true after it ends.
+            out.kind = Kind::CodeBlock;
+            out.text = "Left running; its result arrives in this thread. ^D to watch it.";
+            out.text_color = text_secondary;
+            out.colorize = false;
+            out.show_all = true;
+            return true;
+        }
+        if (auto reply = session_reply(tc); !reply.state.empty()) {
+            terminal_output(std::move(reply.output), false);
+            return true;
+        }
         std::string raw = tc.is_failed() ? failure_body_text(tc)
                                          : std::string{card_output(tc)};
         // The [sandbox] note is written for the model. The card shows the

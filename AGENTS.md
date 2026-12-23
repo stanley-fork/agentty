@@ -4,6 +4,7 @@
 
 - **Always build through `scripts/build.sh`, at `-j12`** (the script's default):
   ```sh
+  scripts/build.sh --preset fast -- --target xibe_tests   # the edit loop: 5-6x less CPU per file
   scripts/build.sh                          # debug preset (tests on), all targets
   scripts/build.sh -- --target xibe      # just the binary (fastest loop)
   scripts/build.sh --preset release         # reconfigure the tree as release
@@ -16,6 +17,12 @@
   `ninja: warning: premature end of file; recovering` and objects keep
   rebuilding, the logs are torn: `ninja -C build -t recompact` (the script does
   this automatically).
+- **Build fast.** Use the `fast` preset (clang, `-O0`, `Model`/`Msg`
+  precompiled, in `build-fast/`) for the edit loop; keep `release` for a final
+  check. Editing a header the Model includes (`model.hpp`, `msg.hpp`,
+  `conversation.hpp`, `bg_jobs.hpp`) recompiles nearly everything: put new
+  declarations in a header of their own, and make all your edits before one
+  build.
 - Full builds take several minutes. Run them as a background process and poll,
   rather than in a blocking command with a short timeout.
 - Configure fetches missing submodules itself. Parallelism is also capped by

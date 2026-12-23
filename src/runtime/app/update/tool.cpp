@@ -9,6 +9,7 @@
 #include "xibe/io/clipboard.hpp"
 
 #include <algorithm>
+#include <ranges>
 #include <chrono>
 #include <unordered_set>
 #include <utility>
@@ -19,6 +20,7 @@
 
 #include "xibe/runtime/app/cmd_factory.hpp"
 #include "xibe/runtime/app/deps.hpp"
+#include "xibe/runtime/view/thread/turn/agent_timeline/background_card.hpp"
 #include "xibe/runtime/view/thread/turn/agent_timeline/tool_args.hpp"
 #include "xibe/runtime/view/host_escape.hpp"
 #include "xibe/runtime/view/thread/turn/agent_timeline/tool_helpers.hpp"
@@ -271,6 +273,38 @@ Cmd release_git_review(Model& m) {
         }
         if (found) break;
     }
+    // One settled call. False: the list is full.
+    const auto add_call = [&](const ToolUse& tc, std::string body) {
+        if (!tc.is_terminal() || body.empty()) return true;
+        if (out.size() >= tool_output::kMaxEntries) return false;
+        if (body.size() > budget) return true;   // skip, keep older smaller ones
+        budget -= body.size();
+
+        tool_output::Entry e;
+        e.failed = tc.is_failed();
+        // Raw name drives the category colour badge; display name +
+        // detail reuse the timeline's helpers so the list reads
+        // exactly like the transcript cards being re-inspected.
+        e.name   = tc.name.value;
+        e.title  = ui::tool_display_name(tc.name.value);
+        e.detail = ui::tool_timeline_detail(tc);
+        e.call   = tc;   // snapshot for the rich body render (diff/gutter)
+        // Trailing: duration · size; a failure says so first.
+        e.trailing = e.failed ? "failed" : "";
+        if (float secs = ui::tool_elapsed(tc); secs >= 0.05f) {
+            char buf[32];
+            std::snprintf(buf, sizeof buf, "%s%.1fs",
+                          e.trailing.empty() ? "" : " \xc2\xb7 ", secs);
+            e.trailing += buf;
+        }
+        if (!e.trailing.empty()) e.trailing += " \xc2\xb7 ";
+        e.trailing += (body.size() >= 1024)
+            ? std::to_string(body.size() / 1024) + " KB"
+            : std::to_string(body.size()) + " B";
+        e.output = std::move(body);
+        out.push_back(std::move(e));
+        return true;
+    };
     for (auto mit = m.d.current.messages.rbegin();
          mit != m.d.current.messages.rend(); ++mit) {
         // Retrieved-context cards surface here too, so the FULL passages the
@@ -305,39 +339,22 @@ Cmd release_git_review(Model& m) {
             }
             continue;
         }
+        // Finished background work has no call here, but its card points here
+        // too: the whole report, the last output.
+        if (mit->role == Role::User && tools::bg_notice::is_notice(mit->text)) {
+            const auto cards = ui::background_cards(
+                tools::bg_notice::parse_message(mit->text).notices, mit->id.value);
+            for (const auto& card : cards | std::views::reverse)
+                if (!add_call(card, card.output())) return out;
+            continue;
+        }
         for (auto tit = mit->tool_calls.rbegin();
              tit != mit->tool_calls.rend(); ++tit) {
-            const auto& tc = *tit;
-            if (!tc.is_terminal()) continue;
-            const auto& body = tc.output();
-            if (body.empty()) continue;
-            if (out.size() >= tool_output::kMaxEntries) return out;
-            if (body.size() > budget) continue;   // skip, keep older smaller ones
-            budget -= body.size();
-
-            tool_output::Entry e;
-            e.failed = tc.is_failed();
-            e.output = body;
-            // Raw name drives the category colour badge; display name +
-            // detail reuse the timeline's helpers so the list reads
-            // exactly like the transcript cards being re-inspected.
-            e.name   = tc.name.value;
-            e.title  = ui::tool_display_name(tc.name.value);
-            e.detail = ui::tool_timeline_detail(tc);
-            e.call   = tc;   // snapshot for the rich body render (diff/gutter)
-            // Trailing: duration · size; a failure says so first.
-            e.trailing = e.failed ? "failed" : "";
-            if (float secs = ui::tool_elapsed(tc); secs >= 0.05f) {
-                char buf[32];
-                std::snprintf(buf, sizeof buf, "%s%.1fs",
-                              e.trailing.empty() ? "" : " \xc2\xb7 ", secs);
-                e.trailing += buf;
-            }
-            if (!e.trailing.empty()) e.trailing += " \xc2\xb7 ";
-            e.trailing += (body.size() >= 1024)
-                ? std::to_string(body.size() / 1024) + " KB"
-                : std::to_string(body.size()) + " B";
-            out.push_back(std::move(e));
+            for (const auto& card : ui::background_cards_landed(*tit))
+                if (!add_call(card, card.output())) return out;
+            const std::string_view whole = tit->output();
+            if (!add_call(*tit, std::string{whole.substr(
+                                    tools::bg_notice::parse_prefix(whole).used)})) return out;
         }
     }
     return out;

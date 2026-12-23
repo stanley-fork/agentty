@@ -1,4 +1,6 @@
 #include "xibe/runtime/view/thread/turn/agent_timeline/tool_helpers.hpp"
+#include "xibe/runtime/view/thread/turn/agent_timeline/background_card.hpp"
+#include "xibe/tool/bg_jobs.hpp"
 #include "xibe/util/digits.hpp"
 
 #include <cctype>
@@ -36,6 +38,7 @@ std::string tool_display_name(const std::string& n) {
     if (n == "move")            return "Move";
     if (n == "remove")          return "Remove";
     if (n == "shell")           return "Shell";
+    if (n == kBackgroundJob)    return "Background";
     if (n == "process_start")   return "Process Start";
     if (n == "process_poll")    return "Process Poll";
     if (n == "process_stop")    return "Process Stop";
@@ -141,7 +144,7 @@ maya::look::ink::ToolCat tool_category(const std::string& n) {
         || mcp_mutating(n))
         return C::Mutate;
     if (n == "bash" || n == "shell" || n == "diagnostics" || n == "test"
-        || n.rfind("process_", 0) == 0)
+        || n == kBackgroundJob || n.rfind("process_", 0) == 0)
         return C::Execute;
     if (n == "todo")                  return C::Plan;
     if (n == "question")              return C::Ask;
@@ -160,7 +163,7 @@ std::string_view tool_category_label(const std::string& n) {
         || mcp_mutating(n))
         return "mutate";
     if (n == "bash" || n == "shell" || n == "diagnostics" || n == "test"
-        || n.rfind("process_", 0) == 0)
+        || n == kBackgroundJob || n.rfind("process_", 0) == 0)
         return "execute";
     if (n == "todo")                  return "plan";
     if (n == "question")              return "ask";
@@ -176,8 +179,14 @@ std::string_view tool_category_label(const std::string& n) {
 maya::AgentEventStatus tool_event_status(const ToolUse& tc) {
     if (tc.is_running() || tc.is_approved()) return maya::AgentEventStatus::Running;
     if (tc.is_pending())                     return maya::AgentEventStatus::Pending;
+    // The call returned but its work goes on: a ✓ would say it finished.
+    if (went_to_background(tc))              return maya::AgentEventStatus::Detached;
     if (tc.is_done())                        return maya::AgentEventStatus::Done;
     if (tc.cancelled_by_user())              return maya::AgentEventStatus::Cancelled;
+    // A background card for work someone stopped: nothing went wrong.
+    if (tc.is_failed() && (tc.name.value == kBackgroundJob || tc.name.value == "task")
+        && tc.args.is_object() && tc.args.value("stopped", false))
+        return maya::AgentEventStatus::Cancelled;
     if (tc.is_failed())                      return maya::AgentEventStatus::Failed;
     return maya::AgentEventStatus::Rejected;
 }
@@ -607,6 +616,7 @@ static std::string tool_timeline_detail_base(const ToolUse& tc) {
         if (auto nl = cmd.find('\n'); nl != std::string::npos)
             cmd = cmd.substr(0, nl) + std::string{" "} + ui::mark::ellipsis;
         if (tc.is_done()) {
+            if (went_to_background(tc)) return cmd + ui::mark::gap_sep + "in the background";
             int rc = parse_exit_code(card_output(tc));
             if (rc != 0) cmd += "  \xc2\xb7  exit " + std::to_string(rc);
         }
@@ -617,12 +627,28 @@ static std::string tool_timeline_detail_base(const ToolUse& tc) {
         if (cmd.empty()) return ui::mark::ellipsis;
         if (auto nl = cmd.find('\n'); nl != std::string::npos)
             cmd = cmd.substr(0, nl) + std::string{" "} + ui::mark::ellipsis;
+        if (went_to_background(tc)) cmd += ui::mark::gap_sep + std::string{"in the background"};
         return cmd;
+    }
+    // Work that ended after its call returned: named as a person would, its
+    // full command is on the card that started it.
+    if (n == kBackgroundJob) {
+        const auto cmd = safe("command");
+        std::string detail = tools::bg_jobs::job_name(cmd);
+        if (detail.empty()) detail = ui::mark::ellipsis;
+        if (safe_bool_arg(tc.args, "stopped")) return detail + ui::mark::gap_sep + "stopped by you";
+        if (auto it = tc.args.find("code"); it != tc.args.end() && it->is_number_integer()) {
+            if (const int code = it->get<int>(); code != 0)
+                detail += ui::mark::gap_sep + std::string{"exit "} + std::to_string(code);
+        }
+        return detail;
     }
     if (n == "process_poll" || n == "process_stop") {
         auto id = safe("id");
         if (id.empty()) id = safe("session_id");
-        return id.empty() ? std::string{ui::mark::ellipsis} : "session " + id;
+        if (id.empty()) return ui::mark::ellipsis;
+        const auto reply = session_reply(tc);
+        return reply.state.empty() ? id : id + ui::mark::gap_sep + reply.state;
     }
     if (n == "test") {
         auto detail = safe("command");
@@ -1066,8 +1092,8 @@ static std::string tool_timeline_detail_base(const ToolUse& tc) {
             const std::string_view out = card_output(tc);
             // Started in (or moved to) the background: the card settles at
             // once and the live view is the Agents panel (^D).
-            if (out.starts_with("Started sa-") || out.starts_with("The user moved sa-")) {
-                detail += ui::mark::gap_sep + std::string{ui::mark::external} + " background";
+            if (went_to_background(tc)) {
+                detail += ui::mark::gap_sep + std::string{"in the background"};
                 return detail;
             }
             if (auto p = out.find("report ("); p != std::string::npos) {
@@ -1173,7 +1199,9 @@ std::string tool_timeline_detail(const ToolUse& tc) {
         if (auto st = change_stat(card_output(tc)); !st.empty())
             detail += ui::mark::gap_sep + st;
     }
-    if (tc.is_failed()) {
+    // A background job says "exit N" / "stopped by you" itself; its output is
+    // the program's, not a tool error to quote a reason from.
+    if (tc.is_failed() && n != kBackgroundJob) {
         std::string reason = tool_failure_reason(tc);
         if (reason.empty()) reason = "failed";
         // Avoid a redundant "· failed · failed" if a base branch already said it.

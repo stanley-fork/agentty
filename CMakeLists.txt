@@ -268,6 +268,20 @@ endif()
 # correct either way. See cmake/BEST_PRACTICES.md §2 (Gap D).
 option(XIBE_PCH "Share a precompiled STL/maya-core header prefix across the object libraries. Measured net-negative on 8-core Apple clang (see comment); opt-in for other toolchains/CI." OFF)
 
+# The dev loop's PCH: Model + Msg already expanded, for the targets where nearly
+# every file sees them. Clang only: GCC's PCH doesn't keep the expansions
+# (43 s vs 60 s a file, and 2 GB each). See cmake/xibe_model_pch.hpp.
+option(XIBE_MODEL_PCH "Precompile the Model/Msg headers for the libraries and tests that use them (clang; the `fast` preset)" OFF)
+function(xibe_model_pch target)
+    if(XIBE_MODEL_PCH AND TARGET ${target} AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        target_precompile_headers(${target} PRIVATE
+            "$<$<COMPILE_LANGUAGE:CXX>:${CMAKE_SOURCE_DIR}/cmake/xibe_model_pch.hpp>")
+        # ccache: the PCH's content decides, not its timestamp.
+        target_compile_options(${target} PRIVATE
+            "$<$<COMPILE_LANGUAGE:CXX>:SHELL:-Xclang -fno-pch-timestamp>")
+    endif()
+endfunction()
+
 # Unity (jumbo) build. This tree is INSTANTIATION-bound (std::variant/std::visit
 # over maya's wide Element tree — see cmake/BEST_PRACTICES.md §8): the same
 # template machinery is re-instantiated in every TU. Unity batches TUs so those
@@ -496,6 +510,12 @@ if(XIBE_MCP)
         target_link_libraries(xibe_mcp_obj PRIVATE mcp::tools)
     endif()
 endif()
+foreach(_t xibe_runtime_obj xibe_provider_obj xibe_tool_obj xibe_mcp_obj xibe_acp_obj)
+    xibe_model_pch(${_t})
+endforeach()
+# These spell names (mcp::, Command) that mean something else once the Model is in.
+set_source_files_properties(src/tool/web_search_plan.cpp src/tool/util/sandbox_claybin.cpp
+    PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
 
 # The shared object set every "full" test (and the exe) consumes — the
 # whole runtime minus main.cpp and minus the ACP glue.

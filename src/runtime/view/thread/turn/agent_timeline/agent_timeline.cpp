@@ -1,5 +1,6 @@
 #include "xibe/runtime/view/thread/turn/agent_timeline/agent_timeline.hpp"
 
+#include <algorithm>
 #include <list>
 #include <memory>
 #include <string>
@@ -12,6 +13,7 @@
 #include "xibe/runtime/view/helpers.hpp"
 #include "xibe/runtime/view/palette.hpp"
 #include <maya/core/render_context.hpp>   // available_height (tail-spinner gate)
+#include "xibe/runtime/view/thread/turn/agent_timeline/background_card.hpp"
 #include "xibe/runtime/view/thread/turn/agent_timeline/tool_args.hpp"
 #include "xibe/runtime/view/thread/turn/agent_timeline/tool_body_preview.hpp"
 #include "xibe/domain/ui_live.hpp"   // tool_output: how much body to show
@@ -290,7 +292,7 @@ maya::AgentTimeline::Config agent_timeline_config(std::span<const ToolUse> tool_
         const auto& tc = tool_calls[i];
         if (tc.is_terminal()) {
             ++done;
-            total_elapsed += tool_elapsed(tc);
+            if (!went_to_background(tc)) total_elapsed += tool_elapsed(tc);
         }
         if (running_idx < 0 && (tc.is_running() || tc.is_approved()))
             running_idx = static_cast<int>(i);
@@ -345,9 +347,20 @@ maya::AgentTimeline::Config agent_timeline_config(std::span<const ToolUse> tool_
         cfg.stats.push_back({cat, n, cc});
     }
 
-    // ── Events.
-    cfg.events.reserve(tool_calls.size());
+    // ── Events. A background job that ended while the turn ran reports with
+    //    a call's result; its card goes right under that call's. Under, not
+    //    over: rows are only ever added below what may have scrolled away.
+    std::list<ToolUse> landed;   // stable addresses
+    std::vector<const ToolUse*> rows;
+    rows.reserve(tool_calls.size());
     for (const auto& tc : tool_calls) {
+        rows.push_back(&tc);
+        for (auto& job : background_cards_landed(tc))
+            rows.push_back(&landed.emplace_back(std::move(job)));
+    }
+    cfg.events.reserve(rows.size());
+    for (const ToolUse* row : rows) {
+        const ToolUse& tc = *row;
         std::string detail = tool_timeline_detail(tc);
         if (detail.empty()) {
             detail = tc.is_running()  ? std::string{"running\xe2\x80\xa6"}
@@ -541,7 +554,8 @@ maya::AgentTimeline::Config agent_timeline_config(std::span<const ToolUse> tool_
             // total_elapsed, which is a bottom append below the seam. The row
             // doesn't horizontally snap on the terminal flip because the
             // footer already carried the running total.
-            .elapsed_seconds = tc.is_terminal() ? tool_elapsed(tc) : 0.0f,
+            // Left running: how long the call WAITED isn't how long it took.
+            .elapsed_seconds = tc.is_terminal() && !went_to_background(tc) ? tool_elapsed(tc) : 0.0f,
             .category_color  = tool_category_color(tc.name.value),
             .status          = tool_event_status(tc),
             // Terminal tools: body lives in body_shared (maya's terminal
@@ -570,7 +584,8 @@ maya::AgentTimeline::Config agent_timeline_config(std::span<const ToolUse> tool_
     if (total > 0) {
         int failed = 0, rejected = 0, cancelled = 0;
         for (const auto& tc : tool_calls) {
-            if (tc.cancelled_by_user()) ++cancelled;
+            // By what the row shows: work you stopped isn't a failure.
+            if (tool_event_status(tc) == maya::AgentEventStatus::Cancelled) ++cancelled;
             else if (tc.is_failed())    ++failed;
             if (tc.is_rejected()) ++rejected;
         }
@@ -594,6 +609,10 @@ maya::AgentTimeline::Config agent_timeline_config(std::span<const ToolUse> tool_
                 f.glyph = ui::mark::blocked;           // ⊘
                 f.text  = "cancelled";
                 f.color = muted;
+            } else if (std::ranges::all_of(tool_calls, went_to_background)) {
+                f.glyph = ui::mark::external;
+                f.text  = "in background";
+                f.color = info;
             }
         } else {
             // The ONLY animated bytes in a live panel. Seam-safe because the
@@ -770,8 +789,8 @@ maya::AgentTimeline::Config agent_timeline_config(std::span<const ToolUse> tool_
         // spin the clock may tick too: a running call shows how long it has
         // been going, not a blank where the time will land.
         if (animate)
-            for (std::size_t i = 0; i < tool_calls.size() && i < cfg.events.size(); ++i)
-                if (!tool_calls[i].is_terminal()) cfg.events[i].elapsed_seconds = tool_elapsed(tool_calls[i]);
+            for (std::size_t i = 0; i < rows.size() && i < cfg.events.size(); ++i)
+                if (!rows[i]->is_terminal()) cfg.events[i].elapsed_seconds = tool_elapsed(*rows[i]);
     }
 
     // Panel-level cache key for an ALL-TERMINAL batch. Settled tool bytes

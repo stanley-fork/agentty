@@ -148,6 +148,8 @@ std::vector<std::string> last_lines(std::string_view raw, std::size_t lines) {
         std::string_view line = raw.substr(from, end - from);
         end = nl == std::string_view::npos ? 0 : nl;
         while (!line.empty() && line.back() == '\r') line.remove_suffix(1);
+        // The shell tool's note of where the command ended up, not its output.
+        if (line.starts_with("__mcp_cwd_")) continue;
         // A progress bar redraws its line: only the last drawing is on screen.
         if (const auto cr = line.rfind('\r'); cr != std::string_view::npos) line.remove_prefix(cr + 1);
         std::string text = util::to_valid_utf8(util::strip_terminal_controls(line));

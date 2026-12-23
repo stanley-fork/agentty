@@ -64,7 +64,7 @@ set(_XIBE_CONSOLIDATED
     retrieved_context_test
     scheduler_path_test tool_result_budget_test tool_wedge_liveness_test
     transcript_bound_test turn_settle_test stream_clock_test stream_turn_identity_test steer_test url_parse_test midrun_seam_test midrun_wire_test
-    background_jobs_test
+    background_jobs_test background_card_test
     codex_responses_test doom_loop_test visual_hash_coverage_test
     wire_fragmentation_test wire_supersede_test provider_identity_test provider_conformance_test
     provider_matrix_test tool_call_identity_test attribution_discipline_test
@@ -1129,6 +1129,9 @@ endif()
 
 # ── Finalize: build xibe_tests + derived aggregates ──────────────────────
 xibe_finalize_tests()
+xibe_model_pch(xibe_tests)
+# Its own write_file() clashes with an effect the PCH brings in.
+set_source_files_properties(tests/blob_gc_test.cpp PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
 
 # ── toolchain: every test of the wire tools, one label ──────────────────────
 # `ctest -L toolchain` runs what decides, advertises, describes and dispatches

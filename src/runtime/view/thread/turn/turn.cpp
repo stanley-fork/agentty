@@ -35,6 +35,7 @@
 #include "xibe/runtime/composer_attachment.hpp"
 #include "xibe/runtime/view/agent_report.hpp"
 #include "xibe/runtime/view/thread/turn/agent_timeline/agent_timeline.hpp"
+#include "xibe/runtime/view/thread/turn/agent_timeline/background_card.hpp"
 #include "xibe/runtime/view/thread/turn/agent_timeline/tool_args.hpp"
 #include "agent_timeline/tool_body_common.hpp"   // stream_card_rows_bound
 #include "xibe/runtime/view/cache.hpp"
@@ -1976,34 +1977,6 @@ std::string strip_relay_headers(std::string s) {
 
 } // namespace
 
-namespace {
-
-// "subagent sa-29977 (reviewer: Review server + protocol) finished after
-// 2m 15s." → "reviewer finished · Review server + protocol · 2m 15s". A job's
-// line ("job proc-3 (`npm test`) exited with code 1 after 12.3s; …") and
-// anything unexpected pass through unchanged.
-std::string background_headline(std::string_view head) {
-    constexpr std::string_view kSub = "subagent ";
-    if (!head.starts_with(kSub)) return std::string{head};
-    const auto open = head.find(" (");
-    const auto colon = head.find(": ", open == std::string_view::npos ? 0 : open);
-    const auto close = head.rfind(") ");
-    const auto after = head.rfind(" after ");
-    if (open == std::string_view::npos || colon == std::string_view::npos
-        || close == std::string_view::npos || after == std::string_view::npos
-        || !(open < colon && colon < close && close < after))
-        return std::string{head};
-    const auto type  = head.substr(open + 2, colon - open - 2);
-    const auto title = head.substr(colon + 2, close - colon - 2);
-    const auto verb  = head.substr(close + 2, after - close - 2);
-    auto took = head.substr(after + 7);
-    if (took.ends_with('.')) took.remove_suffix(1);
-    return std::string{type} + " " + std::string{verb} + " \xc2\xb7 " + std::string{title}
-         + " \xc2\xb7 " + std::string{took};
-}
-
-}  // namespace
-
 maya::Turn::Config turn_config(const Message& msg, std::size_t msg_idx,
                                int turn_num, const Model& m,
                                bool continuation,
@@ -2125,103 +2098,36 @@ maya::Turn::Config turn_config(const Message& msg, std::size_t msg_idx,
         return cfg;
     }
 
-    // Background reports: a background subagent's report (#156) or a
-    // process_start job's exit, delivered as a User message the model reads
-    // in full. Without this it was a user bubble holding a whole report, as
-    // if the user had pasted it. Its own identity instead (◆ "Agent report"
-    // / ▶ "Background job"), the notice's first line, and the head of the
-    // report; the rest went to the agent.
-    if (msg.role == Role::User && std::string_view{msg.text}.starts_with("[background] ")) {
-        const std::string_view all = msg.text;
-        const bool agent = all.starts_with("[background] subagent ");
-        cfg.glyph      = agent ? ui::mark::diamond : ui::mark::play;
-        cfg.label      = agent ? "Agent report" : "Background job";
+    // Background work that ended (a subagent's report #156, a command's exit),
+    // delivered as a User message the model reads in full. The user gets the
+    // cards the same work would have had in the foreground, under a header
+    // that says it is news, not something they typed.
+    if (msg.role == Role::User && tools::bg_notice::is_notice(msg.text)) {
+        using tools::bg_notice::Notice;
+        const auto parsed = tools::bg_notice::parse_message(msg.text);
+        const auto& notices = parsed.notices;
+        const bool only_agents = std::ranges::all_of(notices, &Notice::agent);
+        const bool failed = std::ranges::any_of(
+            notices, [](const Notice& n) { return n.end == Notice::End::Failed; });
+        cfg.glyph      = only_agents ? ui::mark::diamond : ui::mark::external;
+        cfg.label      = background_label(notices);
         cfg.from_user  = false;
-        cfg.rail_color = agent ? role_brand_alt : status_info;
+        cfg.rail_color = failed ? status_error : only_agents ? role_brand_alt : status_info;
         cfg.meta       = timestamp_hh_mm(msg.timestamp);
-        // Several reports can land together, one per "[background] " block.
-        constexpr std::string_view kSep = "\n\n[background] ";
-        std::vector<std::string_view> notices;
-        for (std::size_t at = 0;;) {
-            const auto p = all.find(kSep, at);
-            notices.push_back(all.substr(at, p == std::string_view::npos ? p : p - at));
-            if (p == std::string_view::npos) break;
-            at = p + 2;
+        // What the user told an agent while it ran explains its report.
+        for (const auto& n : notices)
+            if (!n.told.empty())
+                cfg.body.emplace_back(maya::Turn::PlainText{.content = n.told, .color = role_brand_alt});
+        if (!notices.empty()) {
+            const auto cards = background_cards(notices, msg.id.value);
+            cfg.body.emplace_back(maya::Turn::Block{
+                .el = agent_timeline_element(cards, 0, cfg.rail_color),
+                .panel_top = true, .panel_bottom = true});
         }
-        for (std::string_view n : notices) {
-            n.remove_prefix(std::min(n.size(), std::string_view{"[background] "}.size()));
-            const auto nl = n.find('\n');
-            const std::string_view head = n.substr(0, nl);
-            const bool bad = head.find(" exited with code 0") == std::string_view::npos
-                && (head.find(" exited with code") != std::string_view::npos
-                    || head.find("ended without finishing") != std::string_view::npos);
-            cfg.body.emplace_back(maya::Turn::PlainText{
-                .content = background_headline(head), .color = bad ? status_error : fg});
-            if (nl == std::string_view::npos) continue;
-            std::string_view body = n.substr(nl + 1);
-            if (const auto r = body.find("Subagent report ("); r != std::string_view::npos) {
-                // What the user told it while it ran, in the agents ink.
-                std::string told;
-                const std::string_view raw_told = body.substr(0, r);
-                for (std::size_t at = 0; at < raw_told.size();) {
-                    const auto e = raw_told.find('\n', at);
-                    auto line = raw_told.substr(at, e == std::string_view::npos ? e : e - at);
-                    // Written for the model about "the user"; the reader is them.
-                    if (line == "The user messaged it while it ran:") line = "You told it while it ran:";
-                    else if (line == "The user went inside it after it finished and asked:")
-                        line = "You followed up:";
-                    // An instruction to the model, not news to the reader.
-                    else if (line.starts_with("The user can already read this report")) line = {};
-                    if (!line.empty()) {
-                        if (!told.empty()) told += '\n';
-                        told += line;
-                    }
-                    if (e == std::string_view::npos) break;
-                    at = e + 1;
-                }
-                if (!told.empty())
-                    cfg.body.emplace_back(maya::Turn::PlainText{
-                        .content = std::move(told), .color = role_brand_alt});
-                // The report itself is markdown, written to be read: draw it
-                // like a reply, past the header block that is for the model
-                // ("Subagent report (…)", outcome, session_id, model).
-                const std::string md = ui::agent_report_markdown(body.substr(r));
-                const auto [shown_md, more] = ui::report_window(md, 20);
-                if (!shown_md.empty())
-                    cfg.body.emplace_back(maya::Turn::MarkdownText{.content = shown_md});
-                if (more > 0)
-                    cfg.body.emplace_back(maya::Turn::PlainText{
-                        .content = ui::report_more_row(more, "^D to open its conversation"),
-                        .color = muted});
-                continue;
-            }
-            // A job's exit: the tail of its output, as plain lines.
-            constexpr int kRows = 5;
-            int shown = 0, more = 0;
-            std::string said;
-            for (std::size_t at = 0; at < body.size();) {
-                const auto e = body.find('\n', at);
-                const auto line = body.substr(at, e == std::string_view::npos ? e : e - at);
-                if (line.find_first_not_of(" \t") != std::string_view::npos
-                    && !line.starts_with("The user can already read this report")) {
-                    if (shown < kRows) {
-                        if (!said.empty()) said += '\n';
-                        said += line;
-                        ++shown;
-                    } else {
-                        ++more;
-                    }
-                }
-                if (e == std::string_view::npos) break;
-                at = e + 1;
-            }
-            if (more > 0)
-                said += "\n" + std::string{ui::mark::more} + " " + std::to_string(more)
-                      + (more == 1 ? " more line" : " more lines") + " for the agent";
-            if (!said.empty())
-                cfg.body.emplace_back(maya::Turn::PlainText{.content = std::move(said),
-                                                            .color = text_secondary});
-        }
+        // Whatever isn't in the shape we write: never hide it.
+        std::string rest = msg.text.substr(parsed.used);
+        if (const auto at = rest.find_first_not_of(" \n"); at != std::string::npos)
+            cfg.body.emplace_back(maya::Turn::PlainText{.content = rest.substr(at), .color = fg});
         return cfg;
     }
 

@@ -5,6 +5,16 @@ All notable changes to xibe (called agentty up to 0.9.77). Versions follow [SemV
 ## [Unreleased]
 
 ### Added
+- **Finished background work gets a real card.** A command or subagent that
+  ends in the background now shows in the thread like any other call: ✓ or
+  ✗, how long it took, what it was, its exit code and the end of its
+  output, under a line that says what happened (`↗ Command failed`).
+  It used to be loose text with notes meant for the model in it, showing
+  the start of the last lines instead of the end. One that ends mid-turn
+  has its own card too; its text used to be pasted into the next call's.
+  Ctrl+O opens the whole report or output.
+- **A command left running is marked `↗`, not `✓`.** Its card says it went
+  to the background and shows only what it printed.
 - **You can always see what runs in the background.** The composer names
   it (`◆ npm run dev 12m · cargo watch 3m +1`), by the command itself, not
   the `cd … && timeout … | tail` around it. Ctrl+D lists every command the
@@ -71,6 +81,11 @@ All notable changes to xibe (called agentty up to 0.9.77). Versions follow [SemV
   turn finish first.
 
 ### Fixed
+- **Background notices aren't treated as your messages.** ↑ in the composer
+  offered them as something you'd typed, and the thread list previewed
+  them as yours.
+- **`__mcp_cwd_…` no longer shows up in background output**, on screen or
+  in what the model reads.
 - **Esc always ends a loop.** Pressing it while a loop waited to retry did
   nothing, and the wait's timer could outlive the loop.
 - **A background command reports to the thread that started it.** If you had
