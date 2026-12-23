@@ -53,6 +53,10 @@ ToolUse done(const char* name, nlohmann::json args, std::string output) {
 std::string draw(const std::vector<Message>& msgs, int w = 100) {
     Model m;
     m.d.current.messages = msgs;
+    // What view() sets before it builds anything. Without it a test run
+    // alone (as ctest runs each) drew whatever look the process started
+    // with, and the checks on a card's rows failed.
+    maya::look::set_shape(m.d.ui().shape);
     auto out = maya::render_to_string(maya::Conversation{ui::conversation_config(m)}.build(), w);
     if (std::getenv("XIBE_SHOW_FRAMES")) std::printf("%s\n", out.c_str());
     return out;

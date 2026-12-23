@@ -18,6 +18,7 @@
 #include "xibe/tool/bg_jobs.hpp"   // background-job notices in the run loop
 #include "xibe/tool/unrun_work.hpp"   // "it works" on work nothing ran (#159)
 #include "xibe/tool/headless_aids.hpp"   // repeat guard, time checks, review, probe
+#include "xibe/tool/agent_feed.hpp"   // what a running subagent's card is sent
 #include "xibe/tool/agent_jobs.hpp"   // background subagents, steering (#156)
 #include "xibe/runtime/app/wire_audit.hpp"
 #include "xibe/runtime/app/wire_view.hpp"   // a run that summarises itself
@@ -1975,17 +1976,10 @@ provider::StreamResult run_one_completion(Thread& thread,
         if (!force && now - last_pump < std::chrono::milliseconds(80)) return;
         last_pump = now;
         // Only the tail is ever shown, and `log` grows for the whole run:
-        // copy at most the last window of it instead of all of it per tick.
-        constexpr std::size_t kKeep = util::kProgressKeep;
-        const std::size_t sep = asst.text.empty() ? 0 : 6;
-        const std::size_t want_log =
-            asst.text.size() + sep >= kKeep ? 0 : kKeep - asst.text.size() - sep;
-        std::string snap{util::progress_tail(log, want_log)};
-        if (!asst.text.empty()) {
-            snap += "\n  \xe2\x96\xb8 ";
-            snap += util::progress_tail(asst.text);
-        }
-        ctx.emit(snap);
+        // the snapshot copies the last window of each part, not all of it.
+        // What the reply is thinking goes too, so a model that reasons for
+        // a minute before its first call shows it on the card.
+        ctx.emit(agent_feed::reply_snapshot(log, asst.text, thinking_text));
     };
 
     // Reasoning and answer text as --events lines; top-level run only.
@@ -3220,37 +3214,46 @@ public:
                 + (calls == 1 ? " tool" : " tools") + " \xc2\xb7 "
                 + (secs >= 60 ? std::to_string(secs / 60) + "m " : std::string{})
                 + std::to_string(secs % 60) + "s";
-            head += '\n';
-            // Everything the agent has written this run (earlier turns'
-            // narration + the turn streaming now), after a U+E01E marker. It
+            // Everything the agent has thought and written this run (earlier
+            // turns + the reply streaming now, which arrives in `feed`). It
             // only ever grows, so the card can show its newest lines live
             // -- the outcome types out instead of appearing all at once --
-            // without the window ever shrinking. The current turn's text
-            // arrives in `feed` as a trailing "  ▸ " section; lift it out.
-            constexpr std::string_view kSaid = "\n  \xe2\x96\xb8 ";
-            std::string_view log_part = feed, now_said;
-            if (const auto p = feed.find(kSaid); p != std::string_view::npos) {
-                log_part = feed.substr(0, p);
-                now_said = feed.substr(p + kSaid.size());
-            }
-            head += log_part;
-            std::string said;
-            for (std::size_t i = first_new; i < thread.messages.size(); ++i) {
+            // without the window ever shrinking. Walked newest first: only
+            // the tail is sent, however long the run gets.
+            const agent_feed::Reply now = agent_feed::split_reply(feed);
+            agent_feed::Prose prose;
+            prose.said(now.said);
+            prose.thought(now.thought);
+            for (std::size_t i = thread.messages.size(); i-- > first_new && !prose.full();) {
                 const auto& msg = thread.messages[i];
-                if (msg.role != Role::Assistant || msg.text.empty()) continue;
-                if (!said.empty()) said += '\n';
-                said += msg.text;
+                if (msg.role != Role::Assistant) continue;
+                prose.said(msg.text);
+                if (stats)
+                    if (const auto t = stats->thoughts.find(i); t != stats->thoughts.end())
+                        prose.thought(t->second.first);
             }
-            if (!now_said.empty()) {
-                if (!said.empty()) said += '\n';
-                said += now_said;
-            }
-            if (!said.empty()) {
-                head += "\n\xee\x80\x9e";
-                head += util::progress_tail(said, 8 * 1024);
-            }
-            parent(head);
+            parent(agent_feed::compose(head, now.log, prose));
         };
+
+        // A tool's own output (a build's log, ripgrep's JSON, a nested
+        // agent's feed) is not this card's feed. It used to be written
+        // straight to the card, so the status row and everything the agent
+        // had said vanished for as long as a tool printed, and a nested
+        // agent's calls replaced this agent's in the list. The card keeps
+        // its own; a tool that prints is still a sign of life, so the feed
+        // is sent again (its clock moves, the host's stall net sees
+        // progress). Only from this thread: the feed reads this frame.
+        child.children = {};
+        if (ctx.progress) {
+            child.progress = [&, self = std::this_thread::get_id(),
+                              last = std::chrono::steady_clock::time_point{}](std::string_view) mutable {
+                if (std::this_thread::get_id() != self) return;
+                const auto now = std::chrono::steady_clock::now();
+                if (now - last < std::chrono::milliseconds{250}) return;
+                last = now;
+                live.emit(log);
+            };
+        }
 
         // A hook this run starts dies with it (Esc on the parent, a stopped
         // or timed-out run) instead of running out its own timeout.

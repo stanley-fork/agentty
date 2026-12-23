@@ -250,6 +250,60 @@ TEST_CASE("stream identity: Esc before any text adds no marker") {
         CHECK(msg.text.find("[interrupted by user]") == std::string::npos);
 }
 
+TEST_CASE("stream identity: Esc while the turn runs a tool trips the token the tool holds") {
+    // The stream's end used to drop the turn's cancel handle, so the tool
+    // that ran next started with none: Esc settled its card as cancelled
+    // and stopped nothing. A shell command ran to its end and a subagent
+    // kept working, both shown as cancelled.
+    install_stub_deps();
+    Model m = fresh();
+    m.ui.library.loaded = true;   // loaded, no hooks: the call starts at once
+    const StreamSeq seq = begin_turn(m, "read it");
+    m = step(std::move(m), StreamToolUseStart{ToolCallId{"t1"}, ToolName{"read"}, seq});
+    m = step(std::move(m), StreamToolUseDelta{ToolCallId{"t1"}, R"({"path":"a.txt"})", seq});
+    m = step(std::move(m), StreamToolUseEnd{.id = ToolCallId{"t1"}, .stream_seq = seq});
+    m = step(std::move(m), StreamFinished{StopReason::ToolUse, seq});
+
+    REQUIRE(m.s.is_executing_tool());
+    REQUIRE(m.d.current.messages.back().tool_calls.size() == 1);
+    REQUIRE(m.d.current.messages.back().tool_calls[0].is_running());
+    const auto* ctx = active_ctx(m.s.phase);
+    REQUIRE(ctx != nullptr);
+    REQUIRE_MESSAGE(ctx->cancel != nullptr, "a turn running a tool has a cancel handle");
+    const auto token = ctx->cancel;   // the one run_tool was given
+    CHECK_FALSE(token->is_cancelled());
+
+    m = step(std::move(m), CancelStream{});
+    CHECK(m.s.is_idle());
+    CHECK_MESSAGE(token->is_cancelled(), "Esc reaches the running tool, not only its card");
+    CHECK(m.d.current.messages.back().tool_calls[0].is_terminal());
+}
+
+TEST_CASE("stream identity: a tool started on a turn with no handle gets one") {
+    // An errored request drops the handle (the retry mints its own); a call
+    // that starts in between must still be stoppable.
+    install_stub_deps();
+    Model m = fresh();
+    m.ui.library.loaded = true;
+    (void)begin_turn(m, "read it");
+    ToolUse tc;
+    tc.id   = ToolCallId{"t1"};
+    tc.name = ToolName{"read"};
+    tc.args = nlohmann::json{{"path", "a.txt"}};
+    m.d.current.messages.back().tool_calls.push_back(std::move(tc));
+    active_ctx(m.s.phase)->cancel.reset();
+
+    (void)cmd::kick_pending_tools(m);
+    REQUIRE(m.s.is_executing_tool());
+    REQUIRE(m.d.current.messages.back().tool_calls[0].is_running());
+    const auto* ctx = active_ctx(m.s.phase);
+    REQUIRE(ctx != nullptr);
+    REQUIRE(ctx->cancel != nullptr);
+    const auto token = ctx->cancel;
+    m = step(std::move(m), CancelStream{});
+    CHECK(token->is_cancelled());
+}
+
 TEST_CASE("stream identity: stale_stream_event predicate") {
     StreamState s;
     CHECK_FALSE(app::stale_stream_event(s, StreamTextDelta{"x"}));          // unstamped

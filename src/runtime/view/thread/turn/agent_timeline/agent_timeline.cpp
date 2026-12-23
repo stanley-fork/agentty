@@ -23,6 +23,13 @@
 namespace xibe::ui {
 namespace {
 
+// task_trailer's rows as the widget takes them.
+std::vector<maya::AgentTimelineEvent::TrailerLine> trailer_lines(const ToolUse& tc) {
+    std::vector<maya::AgentTimelineEvent::TrailerLine> out;
+    for (auto& ln : task_trailer(tc)) out.push_back({std::move(ln.text), ln.thought});
+    return out;
+}
+
 // ── Settled-tool body cache ───────────────────────────────────────────
 //
 // tool_body_preview_config() is O(body): it parses the tool's JSON args
@@ -566,10 +573,10 @@ maya::AgentTimeline::Config agent_timeline_config(std::span<const ToolUse> tool_
             .hash_id         = event_hash_id,
             .children        = std::move(kids_sp),
             .children_hidden = kids_hidden,
-            // What a running subagent is writing, under its calls: the
-            // outcome types out live instead of landing in one go.
-            .trailer         = tc.name.value == "task" ? task_trailer(tc)
-                                                       : std::vector<std::string>{},
+            // What a running subagent is thinking and writing, under its
+            // calls: the outcome types out live instead of landing in one go.
+            .trailer         = tc.name.value == "task" ? trailer_lines(tc)
+                                                       : std::vector<maya::AgentTimelineEvent::TrailerLine>{},
             .origin          = background_origin(tc),
             .departure       = background_departure(tc),
         });

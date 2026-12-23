@@ -127,6 +127,32 @@ All notable changes to xibe (called agentty up to 0.9.77). Versions follow [SemV
   one page.
 
 ### Fixed
+- **Esc stops what the turn is running.** Pressing Esc while a tool ran
+  marked its card cancelled and stopped nothing: a shell command ran to
+  its end, and subagents the turn was waiting on kept working, asking
+  their model and running tools, for as long as they needed. The turn's
+  cancel handle was dropped when the reply finished streaming, so the
+  tools that ran next had none. They keep it now, and Esc reaches them:
+  the command is killed, the subagents stop and show as stopped in
+  Ctrl+D.
+- **A subagent that is thinking shows it.** A model that reasons before
+  its first call sent its card a status row and nothing else, so a minute
+  of thinking looked like a hang. The card now shows the last three lines
+  of what the agent is thinking (marked `✦`, dimmed) and writing,
+  from the first second, and Ctrl+D shows the same lines for the selected
+  agent. A long thought shows its end, where the words arrive. Thinking
+  set to hidden in Appearance hides it here too. An editor's card (ACP)
+  gets the same lines as plain text, without the stray box character it
+  used to show before the agent's words.
+- **A subagent's card keeps its clock going.** The time on its progress
+  row only moved when the agent sent something, so it froze while the
+  agent waited on its model or a long command. It ticks every second now.
+- **A subagent's card no longer loses its progress row.** A tool that
+  prints (a build, a search) replaced the whole card with its raw output
+  for as long as it printed, and a run with a few hundred calls pushed the
+  progress row out of what the card keeps. The card stays the agent's own:
+  progress row, calls, and what it thinks and writes. The first status
+  line also showed raw (`◆ explorer · turn 1/64 …`) until the first call.
 - **Background notices aren't treated as your messages.** ↑ in the composer
   offered them as something you'd typed, and the thread list previewed
   them as yours.

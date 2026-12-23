@@ -2899,9 +2899,15 @@ Cmd kick_pending_tools(Model& m) {
                 tc.status = ToolUse::Running{tc.started_at(), {}, {},
                                              m.now,
                                              seq};
-                auto cancel = active_ctx(m.s.phase)
-                    ? active_ctx(m.s.phase)->cancel
-                    : http::CancelTokenPtr{};
+                // Esc reaches the tool through this token. A turn whose
+                // stream handle is gone (an errored request dropped it, a
+                // call approved long after the stream ended) gets a fresh
+                // one: a tool must never run with nothing to stop it.
+                http::CancelTokenPtr cancel;
+                if (auto* a = active_ctx(m.s.phase)) {
+                    if (!a->cancel) a->cancel = std::make_shared<http::CancelToken>();
+                    cancel = a->cancel;
+                }
                 // Only the `skill` tool reads the active set, so only it pays
                 // for deriving one (a scan of the visible transcript).
                 std::vector<std::string> active_skills;

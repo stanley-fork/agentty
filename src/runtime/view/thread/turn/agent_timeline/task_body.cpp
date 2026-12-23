@@ -2,8 +2,8 @@
 //
 // RUNNING: the activity feed under the header. One line per tool call
 // ("○ grep foo" while it runs, resolved in place to "✓ grep foo  1.2s" or
-// "✗ ... — why"), the model's current narration as the last row. The status
-// line (turn N/M, tools, time) lives in the card HEADER, not here.
+// "✗ ... — why") under a status row (turn N/M, tools, time). What the agent
+// is thinking and writing is the card's trailer, under that (task_trailer).
 //
 // SETTLED: the report, drawn as markdown like a reply (headings, lists,
 // tables, code), past the runner's header block that is for the model, cut
@@ -19,9 +19,14 @@
 #include <string>
 #include <string_view>
 
+#include <maya/core/anim_clock.hpp>
+#include <maya/core/render_context.hpp>
+
+#include "xibe/domain/ui_live.hpp"
 #include "xibe/runtime/view/agent_report.hpp"
 #include "xibe/runtime/view/palette.hpp"
 #include "xibe/runtime/view/look.hpp"
+#include "xibe/tool/agent_feed.hpp"
 
 namespace xibe::ui::detail {
 
@@ -89,12 +94,27 @@ std::string clean_report_line(std::string_view ln) {
     return out;
 }
 
+// "1m 12s" (or "8s") moved on by `add` seconds.
+std::string clock_plus(std::string_view clock, long long add) {
+    long long total = 0, n = 0;
+    for (char c : clock) {
+        if (c >= '0' && c <= '9') n = n * 10 + (c - '0');
+        else if (c == 'h') { total += n * 3600; n = 0; }
+        else if (c == 'm') { total += n * 60; n = 0; }
+        else if (c == 's') { total += n; n = 0; }
+    }
+    total += add;
+    return (total >= 60 ? std::to_string(total / 60) + "m " : std::string{}) + std::to_string(total % 60) + "s";
+}
+
 // "◆ coder · turn 7/80 · 9 tools · 1m 12s" -> "▰▱▱▱▱▱▱▱  1m 12s · turn 7/80 · 9 tools".
 // The bar shows how much of the turn budget is spent, so a run nearing its
 // cap is visible at a glance. The elapsed time leads: in a narrow terminal
 // the row is clipped from the right, and the tool count is the part that
-// can go. Empty when the line isn't a status line.
-std::string status_row(std::string_view first) {
+// can go. Empty when the line isn't a status line. `quiet_secs`: how long
+// ago the line was written; the clock is moved on by it, so it ticks while
+// the agent waits on its model or a tool and sends nothing.
+std::string status_row(std::string_view first, long long quiet_secs = 0) {
     const auto at = first.find("turn ");
     if (at == std::string_view::npos) return {};
     std::string_view rest = first.substr(at);
@@ -118,9 +138,26 @@ std::string status_row(std::string_view first) {
         const bool is_clock = !clock.empty() && clock.back() == 's'
             && clock.find_first_not_of("0123456789hms. ") == std::string_view::npos;
         if (is_clock)
-            return bar + std::string{clock} + std::string{kSep} + std::string{rest.substr(0, cut)};
+            return bar + (quiet_secs > 0 ? clock_plus(clock, quiet_secs) : std::string{clock})
+                 + std::string{kSep} + std::string{rest.substr(0, cut)};
     }
     return bar + std::string{rest};
+}
+
+// The end of a line too long for `cols` cells, from a word start, behind an
+// ellipsis: "… whether the retry path covers a stall". Short lines pass.
+std::string line_end(std::string ln, std::size_t cols) {
+    const auto is_lead = [](char c) { return (static_cast<unsigned char>(c) & 0xC0) != 0x80; };
+    const std::size_t cells = static_cast<std::size_t>(std::ranges::count_if(ln, is_lead));
+    if (cells <= cols || cols < 4) return ln;
+    // Skip code points until what is left fits beside the ellipsis.
+    std::size_t drop = cells - (cols - 2), at = 0;
+    for (; at < ln.size() && drop > 0; ++at)
+        if (is_lead(ln[at])) --drop;
+    while (at < ln.size() && !is_lead(ln[at])) ++at;
+    // On to the next word, when one starts soon.
+    if (const auto sp = ln.find(' ', at); sp != std::string::npos && sp - at < 24) at = sp + 1;
+    return std::string{ui::mark::ellipsis} + " " + ln.substr(at);
 }
 
 }  // namespace
@@ -134,70 +171,48 @@ bool task_body(const ToolUse& tc, maya::ToolBodyPreview::Config& out) {
     constexpr std::size_t kTaskLiveRows   = 7;
     constexpr int         kTaskReportRows = 16;   // drawn rows
     if (tc.is_running()) {
-        std::string_view feed = tc.progress_text();
         // The runner's status line leads every snapshot. It is shown as the
         // body's FIRST row, pinned above the scrolling feed -- not in the
         // card header, which must stay byte-stable once it has scrolled
         // into native scrollback.
-        std::string status;
-        if (feed.starts_with(std::string{ui::mark::diamond} + " ")) {
-            const auto nl = feed.find('\n');
-            status = status_row(feed.substr(0, nl));
-            feed = nl == std::string_view::npos ? std::string_view{} : feed.substr(nl + 1);
-        }
-        while (!feed.empty() && feed.front() == '\n') feed.remove_prefix(1);
-        // What the agent has written so far (the runner sends it after a
-        // U+E01E marker; it only grows). Split it off the activity log.
-        std::string_view said;
-        if (const auto p = feed.find("\n\xee\x80\x9e"); p != std::string_view::npos) {
-            said = feed.substr(p + 4);
-            feed = feed.substr(0, p);
-        } else if (feed.starts_with("\xee\x80\x9e")) {
-            said = feed.substr(3);
-            feed = {};
-        }
-        // Its newest lines, cleaned for a card row. A fixed count once
-        // reached, so while text streams the card grows to it and then only
-        // scrolls -- the outcome types out live instead of landing at once.
-        constexpr std::size_t kSaidRows = 3;
-        std::vector<std::string> said_rows;
-        for (std::size_t end = said.size(); end > 0 && said_rows.size() < kSaidRows;) {
-            const auto nl = said.rfind('\n', end - 1);
-            const std::size_t beg = nl == std::string_view::npos ? 0 : nl + 1;
-            std::string ln = clean_report_line(said.substr(beg, end - beg));
-            if (ln != kDropLine && ln.find_first_not_of(' ') != std::string::npos)
-                said_rows.insert(said_rows.begin(), std::string{"  "} + ui::mark::cursor + " " + ln);   // ▸
-            if (nl == std::string_view::npos) break;
-            end = nl;
-        }
-        std::string said_text;
-        for (const auto& r : said_rows) { said_text += '\n'; said_text += r; }
+        const auto parts = tools::agent_feed::split(tc.progress_text());
+        // The line's clock is the run's, read when the line was written. A
+        // run that is waiting (on its model's first byte, on a long tool)
+        // writes nothing, and a clock that stops reads as a hang: move it
+        // on by how long the feed has been quiet. Whole seconds, rounded
+        // down, so the next line never shows an earlier time.
+        long long quiet = 0;
+        if (const auto* r = std::get_if<ToolUse::Running>(&tc.status);
+            r && r->last_progress_at.time_since_epoch().count() != 0)
+            quiet = std::chrono::duration_cast<std::chrono::seconds>(
+                        maya::anim_now() - r->last_progress_at).count();
+        // Two clocks that don't share an epoch (a replayed or test model).
+        if (quiet < 0 || quiet > 6 * 3600) quiet = 0;
+        const std::string status = parts.status.empty() ? std::string{} : status_row(parts.status, quiet);
+        // What the agent is thinking and writing is drawn UNDER this body
+        // (task_trailer): its rows come out of the same budget.
+        const std::size_t prose_rows = task_trailer(tc).size();
         // Nothing has happened yet: zero rows. The header spinner says "in
         // flight", and inserting a placeholder row here can shift content
         // that is already in native scrollback (tool_timeline_adapter_test).
-        if (feed.empty() && said_text.empty()) return true;
+        // From the run's first status line on, that line is the body: it
+        // used to fall through to the generic body and show raw, mark and
+        // all, until the first call.
+        if (status.empty() && parts.log.empty() && prose_rows == 0) return true;
         // With nested rows (the runner sent structured children), they ARE
-        // the activity: the body is the one-line status row; what the agent
-        // is writing goes UNDER the calls (agent_timeline: task_trailer).
-        if (!tc.children.empty()) {
-            if (status.empty()) return true;
-            out.kind = Kind::CodeBlock;
-            out.text = status;
-            out.text_color = text_primary;
-            out.colorize = true;
-            out.show_all = true;
-            out.is_streaming = true;
-            return true;
+        // the activity: the body is the one-line status row.
+        std::string text = status;
+        if (tc.children.empty() && !parts.log.empty()) {
+            // Pre-sliced: status row + the newest feed lines, shown verbatim
+            // (CodeBlock + show_all) so the widget's own tail can't scroll
+            // the status row away. colorize paints ✓ / ✗, paths and numbers.
+            const std::size_t rows = (status.empty() ? kTaskLiveRows : kTaskLiveRows - 1)
+                                   - std::min(prose_rows, kTaskLiveRows - 2);
+            if (!text.empty()) text += '\n';
+            text += tail_window(parts.log, rows);
         }
-        // Pre-sliced: status row + the newest feed lines, shown verbatim
-        // (CodeBlock + show_all) so the widget's own tail can't scroll the
-        // status row away. colorize paints ✓ / ✗, paths and numbers.
+        if (text.empty()) return true;
         out.kind = Kind::CodeBlock;
-        const std::size_t rows = (status.empty() ? kTaskLiveRows : kTaskLiveRows - 1)
-                               - std::min(said_rows.size(), kTaskLiveRows - 2);
-        std::string text = (status.empty() ? std::string{} : status + "\n") + tail_window(feed, rows)
-                         + said_text;
-        if (!text.empty() && text.front() == '\n') text.erase(0, 1);
         out.text = std::move(text);
         out.text_color = text_primary;
         out.colorize = true;
@@ -293,22 +308,29 @@ std::string task_status_row(std::string_view first_line) {
     return detail::status_row(first_line);
 }
 
-std::vector<std::string> task_trailer(const ToolUse& tc) {
-    std::vector<std::string> rows;
-    if (!tc.is_running() || tc.children.empty()) return rows;
-    const std::string_view feed = tc.progress_text();
-    std::string_view said;
-    if (const auto p = feed.find("\n\xee\x80\x9e"); p != std::string_view::npos) said = feed.substr(p + 4);
-    else if (feed.starts_with("\xee\x80\x9e")) said = feed.substr(3);
+std::vector<TaskLine> task_trailer(const ToolUse& tc) {
+    std::vector<TaskLine> rows;
+    if (!tc.is_running()) return rows;
+    const auto parts = tools::agent_feed::split(tc.progress_text());
+    // Appearance's Thinking row decides this too: hidden is hidden.
+    const bool thoughts = ui_prefs::current().thinking != ui_prefs::Thinking::Hidden;
+    // A fixed count once reached, so while words stream the card grows to it
+    // and then only scrolls. Some lines clean to nothing (a table's rule),
+    // so look well past three: a row count that dropped would shrink the
+    // card under the reader.
     constexpr std::size_t kRows = 3;
-    for (std::size_t end = said.size(); end > 0 && rows.size() < kRows;) {
-        const auto nl = said.rfind('\n', end - 1);
-        const std::size_t beg = nl == std::string_view::npos ? 0 : nl + 1;
-        std::string ln = detail::clean_report_line(said.substr(beg, end - beg));
+    const auto lines = tools::agent_feed::newest_lines(parts.prose, 40, thoughts);
+    // A thought is one long paragraph more often than short lines: show the
+    // end of it, where the words are arriving, not a clipped beginning that
+    // never moves.
+    const std::size_t room = static_cast<std::size_t>(std::clamp(maya::available_width() - 16, 24, 200));
+    for (std::size_t i = lines.size(); i-- > 0 && rows.size() < kRows;) {
+        std::string ln = detail::clean_report_line(lines[i].text);
+        if (ln == detail::kDropLine) continue;
         while (!ln.empty() && ln.front() == ' ') ln.erase(0, 1);
-        if (ln != detail::kDropLine && !ln.empty()) rows.insert(rows.begin(), std::move(ln));
-        if (nl == std::string_view::npos) break;
-        end = nl;
+        if (ln.empty()) continue;
+        if (lines[i].thought) ln = detail::line_end(std::move(ln), room);
+        rows.insert(rows.begin(), TaskLine{std::move(ln), lines[i].thought});
     }
     return rows;
 }

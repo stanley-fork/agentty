@@ -1,5 +1,7 @@
 #include "xibe/tool/agent_jobs.hpp"
 
+#include "xibe/tool/agent_feed.hpp"
+
 #include <map>
 #include <utility>
 
@@ -26,8 +28,10 @@ struct Registry {
 
 // Finished runs kept for the panel (their report, what they were told).
 constexpr std::size_t kKeepEnded = 12;
-// The live feed is a card's worth, not a transcript.
-constexpr std::size_t kFeedMax = 12 * 1024;
+// The live feed is a card's worth, not a transcript: what the runner's
+// compose() may send. A feed is never longer, so its first line (the status
+// row) is never the part cut.
+constexpr std::size_t kFeedMax = agent_feed::kMax;
 
 maya::guarded<Registry>& reg() {
     static maya::guarded<Registry> r;

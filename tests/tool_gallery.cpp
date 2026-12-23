@@ -492,6 +492,14 @@ void render_agents(int cols) {
           {running(task("t2", "explorer", "Map the sandbox spawn path"), 3,
                    "\xe2\x97\x86 explorer \xc2\xb7 turn 1/32 \xc2\xb7 0 tools \xc2\xb7 3s\n")});
 
+    // Reasoning before the first call: the card shows it, not an empty body.
+    scene("agent \xc2\xb7 running (thinking, no call yet)", "map the sandbox",
+          {running(task("t2b", "explorer", "Map the sandbox spawn path"), 9,
+                   "\xe2\x97\x86 explorer \xc2\xb7 turn 1/32 \xc2\xb7 0 tools \xc2\xb7 9s\n"
+                   "\n\xee\x80\x9e"
+                   "\xee\x80\x9f" "The spawn path starts in sandbox_claybin.cpp; the broker is separate.\n"
+                   "\xee\x80\x9f" "Read the spawn function first, then follow who calls it.")});
+
     scene("agent \xc2\xb7 running (retrying)", "review the PR",
           {running(task("t3", "reviewer", "Review PR #132 gate changes"), 95,
                    "\xe2\x97\x86 reviewer \xc2\xb7 turn 4/32 \xc2\xb7 6 tools \xc2\xb7 1m 35s\n"
@@ -532,7 +540,10 @@ void render_agents(int cols) {
             "-    std::size_t pre = 0;\n+    std::size_t pre = 0;   // common prefix\n+    const auto cap = repl.size();\n     const std::size_t maxpre = std::min(matched.size(), repl.size());\n```";
         ToolUse t = running(task("n1", "coder", "Make edit splice in place"), 72,
             "\xe2\x97\x86 coder \xc2\xb7 turn 7/80 \xc2\xb7 5 tools \xc2\xb7 1m 12s\n"
-            "  \xe2\x9c\x93 grep  minimal_splice\n  \xe2\x96\xb8 Build is green; running the edit tests next.");
+            "  \xe2\x9c\x93 grep  minimal_splice\n"
+            "\xee\x80\x9e" "The splice is in; the build failed on an undeclared name.\n"
+            "\xee\x80\x9f" "`repl` is declared two lines below its first use. Move the declaration up,\n"
+            "\xee\x80\x9f" "then run only the edit tests: the full suite takes minutes.");
         t.children = {
             kid("c1", "grep", json{{"pattern", "minimal_splice"}}, C::State::Done, grep_out, 140),
             kid("c2", "read", json{{"path", "src/tools/fs_edit.cpp"}, {"offset", 40}, {"limit", 30}}, C::State::Done,

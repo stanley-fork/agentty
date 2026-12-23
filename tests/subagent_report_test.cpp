@@ -48,6 +48,7 @@ namespace fs = std::filesystem;
 #include "xibe/prefill/gather.hpp"   // default_system_prompt
 #include "xibe/provider/anthropic/transport.hpp"
 #include "xibe/provider/openai/transport.hpp"   // kEmptyTurnText
+#include "xibe/tool/agent_feed.hpp"
 #include "xibe/tool/mcp_tools_bridge.hpp"
 #include "xibe/tool/registry.hpp"
 #include "xibe/tool/subagent.hpp"
@@ -463,6 +464,60 @@ int main() {
               "X: children settle to Done / Failed with their output");
         check(last.size() == 2 && last[0].args.value("pattern", "") == "zzz_absent_x0",
               "X: children carry their args (the nested card's header)");
+    }
+
+    // ── Y. What the model is thinking reaches the card. ────────────────────
+    // A model that reasons before its first call used to send the card
+    // nothing but a status line: a minute of thinking looked like a hang.
+    // The reasoning is part of the feed's prose now, marked as thinking, and
+    // it stays there once the reply is kept (the prose only grows).
+    {
+        install_scripted_stream([](int turn, const provider::Request&,
+                                   const provider::EventSink& sink) {
+            if (turn == 0) {
+                sink(Msg{msg::StreamMsg{StreamThinkingDelta{"WEIGHING_THE_OPTIONS first\n"}}});
+                sink(Msg{msg::StreamMsg{StreamThinkingDelta{"then PICKING_ONE"}}});
+                emit_tool_call(sink, "y0", "grep", json{{"pattern", "zzz_absent_y0"}});
+                emit_finish(sink, StopReason::ToolUse);
+                return;
+            }
+            emit_text(sink, "SAID_AFTER_THINKING");
+            emit_finish(sink, StopReason::EndTurn);
+        });
+        auto snaps = std::make_shared<std::vector<std::string>>();
+        tools::CallContext ctx;
+        ctx.progress = [snaps](std::string_view s) { snaps->emplace_back(s); };
+        (void)run_task("think, then grep", ctx);
+        const std::string thought = std::string{tools::agent_feed::kThoughtMark} + "then PICKING_ONE";
+        std::size_t first = snaps->size(), with_call = snaps->size();
+        for (std::size_t i = 0; i < snaps->size(); ++i) {
+            if (first == snaps->size() && has((*snaps)[i], thought)) first = i;
+            if (has((*snaps)[i], "zzz_absent_y0") && with_call == snaps->size()) with_call = i;
+        }
+        check(first < snaps->size(), "Y: the reasoning is in the feed, each line marked as thinking");
+        check(first < with_call, "Y: it is there before the first tool call is");
+        bool kept = first < snaps->size();
+        std::string lost;
+        for (std::size_t i = first; i < snaps->size(); ++i)
+            if (!has((*snaps)[i], thought)) {
+                kept = false;
+                if (lost.empty()) lost = " [snapshot " + std::to_string(i) + ": " + (*snaps)[i].substr(0, 200) + "]";
+            }
+        check(kept, "Y: it stays once the reply is kept (the prose only grows)" + lost);
+        // The grep it ran prints (ripgrep's JSON). That used to be written
+        // to the card as the whole feed, wiping the status row and the prose.
+        bool own = !snaps->empty();
+        for (const auto& s : *snaps) own = own && s.starts_with(tools::agent_feed::kStatusMark);
+        check(own, "Y: a tool's own output never replaces the agent's feed");
+        const auto parts = tools::agent_feed::split(snaps->empty() ? std::string_view{} : snaps->back());
+        const auto lines = tools::agent_feed::newest_lines(parts.prose, 3);
+        check(lines.size() == 3 && lines[0].thought && lines[1].thought && !lines[2].thought
+                  && lines[2].text == "SAID_AFTER_THINKING",
+              "Y: what it says follows what it thought, unmarked");
+        check(tools::agent_feed::newest_lines(parts.prose, 3, /*with_thought=*/false).size() == 1,
+              "Y: with thinking hidden only what it said is left");
+        check(!has(std::string{parts.log}, tools::agent_feed::kThoughtMark),
+              "Y: the call log carries no thinking");
     }
 
     // ── B. Writes prose at the end: clean final report. ─────────────────

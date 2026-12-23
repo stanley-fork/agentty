@@ -356,10 +356,13 @@ void settle_smart_turn(Model& m) {
 }
 
 Cmd finalize_turn(Model& m, StopReason stop_reason) {
-    // Stream is over — drop the cancel handle so a stale Esc can't trip
-    // the next turn's stream the moment it launches. Phase transitions
-    // below (or in kick_pending_tools) drive whether active() flips off.
-    if (auto* a = active_ctx(m.s.phase)) a->cancel.reset();
+    // The cancel handle stays on the turn. It used to be dropped here ("so
+    // a stale Esc can't trip the next turn's stream"), which left the tools
+    // this turn goes on to run with no token at all: Esc settled their
+    // cards as cancelled and stopped nothing. A shell command ran to its
+    // end, a subagent kept working and spending for minutes, and the card
+    // said cancelled. The next request mints its own token (launch_stream),
+    // so nothing stale can reach it.
 
     // Compaction completion. The compaction stream wrote its summary
     // text into `m.s.compaction_buffer` (NOT into messages — the

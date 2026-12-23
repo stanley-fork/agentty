@@ -85,6 +85,7 @@ A project agent's `model` and `effort` apply only once you have approved that fi
 - **Gated twice.** A role only sees the tools it's allowed, and a call to any other tool is refused when it arrives, so a read-only role can't write even if the model names a tool it wasn't offered.
 - **Same prompt rules as the main turn.** On a model you run yourself (a local or LAN server), a subagent gets the short local-model prompt the main turn uses, with its "do the work with tools, don't refuse a big task" rules. See [Providers › The prompt local models get](/docs/providers#the-prompt-local-models-get).
 - **Rate limits.** A short rate limit is retried up to 3 times, waiting what the provider asks for (at most 30 s). If the provider says to wait more than 15 minutes, that's a quota, and the subagent stops and reports it instead of waiting.
+- **You can see it work.** Its card shows a line for each call, the last three lines of what it is thinking (marked **✦**, dimmed) and writing, and a progress row: how much of the turn budget is used, the time so far, the turn and the tool count. The thinking shows from the first second, before any call, so a model that reasons for a minute first doesn't look stuck. The clock keeps moving while it waits on its model or a long command. With **Thinking** set to hidden in [Appearance](/docs/interface#appearance), the card shows only what it writes.
 
 `xibe run` is this same loop with your prompt as the task, so everything here applies to it too. See [xibe run](/docs/cli#xibe-run).
 

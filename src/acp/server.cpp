@@ -51,6 +51,7 @@
 #include "xibe/runtime/msg.hpp"
 #include "xibe/runtime/view/helpers.hpp"
 #include "xibe/tool/policy.hpp"
+#include "xibe/tool/agent_feed.hpp"   // a subagent's feed as plain text
 #include "xibe/tool/bg_jobs.hpp"   // background-job reports ride tool results
 #include "xibe/tool/registry.hpp"
 #include "xibe/tool/tool_loading.hpp"
@@ -3480,15 +3481,22 @@ bool AgentServer::run_tools(const Cap& cap, const std::string& session_id, bool&
             // second; the final result replaces it when the tool settles.
             struct Throttle { std::chrono::steady_clock::time_point last{}; std::size_t sent = 0; };
             auto th = std::make_shared<Throttle>();
-            call_ctx.progress = [self, sid = ctx.id, tid = tc.id.value, th](std::string_view all) {
+            call_ctx.progress = [self, sid = ctx.id, tid = tc.id.value, th,
+                                 agent = tc.name.value == "task"](std::string_view all) {
                 const auto now = std::chrono::steady_clock::now();
                 if (all.size() == th->sent || now - th->last < std::chrono::milliseconds(150)) return;
                 th->last = now;
                 th->sent = all.size();
+                // A subagent's feed carries marks for xibe's own card (what
+                // is thinking, what is prose); an editor would draw them as
+                // boxes.
+                const std::string feed = agent ? tools::agent_feed::plain(all) : std::string{};
+                if (agent) all = feed;
                 // Tail only: a card is not a log viewer, and a 1 MB snapshot
-                // per update would swamp the pipe.
+                // per update would swamp the pipe. A subagent's feed is
+                // bounded already and leads with its status line: whole.
                 constexpr std::size_t kTail = 8 * 1024;
-                std::string_view tail = all.size() > kTail ? all.substr(all.size() - kTail) : all;
+                std::string_view tail = !agent && all.size() > kTail ? all.substr(all.size() - kTail) : all;
                 a::ToolCallUpdate u;
                 u.toolCallId = a::ToolCallId{tid};
                 u.status = a::Just(a::ToolCallStatus::InProgress);

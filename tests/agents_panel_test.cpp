@@ -210,6 +210,25 @@ TEST_CASE("agents panel: an attached runner offers ^B, a finished one its report
     CHECK(m3.ui.panel.get<pn::Agents>()->selected == "sa-3d3ca");   // clamped
 }
 
+TEST_CASE("agents panel: an agent that is only thinking shows the thought, not 'starting'") {
+    install_stub_deps();
+    auto agents = sample();
+    for (auto& a : agents)
+        if (a.id == "sa-2c2b9")
+            a.feed = "\xe2\x97\x86 coder \xc2\xb7 turn 1/80 \xc2\xb7 0 tools \xc2\xb7 41s\n"
+                     "\n\xee\x80\x9e"
+                     "\xee\x80\x9f" "The test fails on the cookie path.\n"
+                     "\xee\x80\x9f" "Read login_test.cpp before touching the handler.";
+    Model m = open_with(std::move(agents));
+    REQUIRE(m.ui.panel.get<pn::Agents>()->selected == "sa-2c2b9");
+    const auto f = frame(m);
+    CHECK(has(f, "turn 1/80"));
+    CHECK(has(f, "The test fails on the cookie path."));
+    CHECK(has(f, "Read login_test.cpp before touching the handler."));
+    CHECK_FALSE(has(f, "starting"));
+    CHECK_FALSE(has(f, "\xee\x80\x9f"));   // the mark is never drawn
+}
+
 TEST_CASE("agents panel: the two-press stop") {
     install_stub_deps();
     Model m = open_on_explorer();
@@ -535,6 +554,10 @@ TEST_CASE("agents panel: an attached runner says the turn waits on it") {
 TEST_CASE("agents: a report lands as a background card, not a user bubble") {
     install_stub_deps();
     Model m;
+    // The card is built without view(), which is what sets the look: run
+    // alone (as ctest runs it) this test drew the other look, which has no
+    // duration on the row, and failed.
+    maya::look::set_shape(m.d.ui().shape);
     Message u;
     u.role = Role::User;
     u.text = "[background] subagent sa-1b1a8 (explorer: Map the auth flow) finished after 3m 12s.\n"

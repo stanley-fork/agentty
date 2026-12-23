@@ -27,9 +27,11 @@
 
 #include "panels_prologue.hpp"
 
+#include "xibe/domain/ui_live.hpp"
 #include "xibe/runtime/panel/agents.hpp"
 #include "xibe/runtime/view/agent_report.hpp"
 #include "xibe/runtime/view/look.hpp"
+#include "xibe/tool/agent_feed.hpp"
 
 #include <maya/core/motion.hpp>
 #include <maya/widget/xibe/rows.hpp>
@@ -70,12 +72,13 @@ std::size_t unread(const Info& a) {
     return n;
 }
 
-// The feed's pieces: its first line is the runner's status header
-// ("◆ explorer · turn 3/64 · 14 tools · 2m 3s"); what the agent has written
-// follows a U+E01E marker.
+// The feed's pieces (tools::agent_feed): its first line is the runner's
+// status header ("◆ explorer · turn 3/64 · 14 tools · 2m 3s"); what the
+// agent has thought and written follows.
 struct Feed {
     std::string turn_tools;            // "turn 3/64 · 14 tools"
-    std::vector<std::string> said;     // its newest prose lines
+    struct Said { std::string text; bool thought = false; };
+    std::vector<Said> said;            // its newest prose lines
 };
 
 std::string plain_line(std::string_view line);
@@ -95,21 +98,11 @@ Feed parse_feed(std::string_view feed) {
     if (parts.size() >= 3)
         f.turn_tools = std::string{parts[1]} + std::string{kDot} + std::string{parts[2]};
 
-    constexpr std::string_view kSaid = "\xee\x80\x9e";
-    if (const auto p = feed.rfind(kSaid); p != std::string_view::npos) {
-        std::string_view said = feed.substr(p + kSaid.size());
-        std::vector<std::string_view> lines;
-        for (std::size_t at = 0; at <= said.size();) {
-            const auto e = said.find('\n', at);
-            const auto line = said.substr(at, e == std::string_view::npos ? e : e - at);
-            if (line.find_first_not_of(" \t") != std::string_view::npos) lines.push_back(line);
-            if (e == std::string_view::npos) break;
-            at = e + 1;
-        }
-        constexpr std::size_t kSaidRows = 3;
-        const std::size_t from = lines.size() > kSaidRows ? lines.size() - kSaidRows : 0;
-        for (std::size_t i = from; i < lines.size(); ++i) f.said.push_back(plain_line(lines[i]));
-    }
+    constexpr std::size_t kSaidRows = 3;
+    const bool thoughts = ui_prefs::current().thinking != ui_prefs::Thinking::Hidden;
+    for (const auto& ln : tools::agent_feed::newest_lines(tools::agent_feed::split(feed).prose,
+                                                          kSaidRows, thoughts))
+        f.said.push_back({plain_line(ln.text), ln.thought});
     return f;
 }
 
@@ -252,9 +245,9 @@ void agent_detail(std::vector<Element>& out, const Info& a, std::chrono::steady_
         }
         if (a.children.empty() && f.said.empty())
             out.push_back(pane::Pending{"starting", spinner()});
-        // What it has written, on the rail its calls' output uses.
+        // What it has thought and written, on the rail its calls' output uses.
         for (const auto& line : f.said)
-            out.push_back(pane::ChildOutput{.text = line});
+            out.push_back(pane::ChildOutput{.text = line.text, .thought = line.thought});
         // What happens next, said where the question is asked.
         if (a.background && a.parent.empty())
             out.push_back(pane::Help{"The conversation carries on. Its report is posted when it finishes."});
