@@ -138,6 +138,13 @@ Model open_with(std::vector<aj::Info> agents) {
     return std::move(m2);
 }
 
+// The sample, with the cursor on the explorer (the background runner).
+Model open_on_explorer() {
+    Model m = app::update(open_with(sample()), Msg{AgentsMove{+1}}).first;
+    REQUIRE(m.ui.panel.get<pn::Agents>()->selected == "sa-1b1a8");
+    return m;
+}
+
 }  // namespace
 
 TEST_CASE("agents panel: empty state says how to start one") {
@@ -155,14 +162,23 @@ TEST_CASE("agents panel: rows, detail, message box") {
     Model m = open_with(sample());
     const auto* p = m.ui.panel.get<pn::Agents>();
     REQUIRE(p);
-    CHECK(p->selected == "sa-1b1a8");   // the first background runner
+    CHECK(p->selected == "sa-2c2b9");   // the top row: what the turn is waiting on
+    m = app::update(std::move(m), Msg{AgentsMove{+1}}).first;
+    CHECK(m.ui.panel.get<pn::Agents>()->selected == "sa-1b1a8");
     const auto f = frame(m);
-    CHECK(has(f, "Agents \xc2\xb7 2 running"));
-    CHECK(has(f, "RUNNING"));
-    CHECK(has(f, "FINISHED"));
+    CHECK(has(f, "Background \xc2\xb7 2 running"));   // one name, whatever is in it
+    // Grouped by what you can do about it, in this order.
+    REQUIRE(has(f, "THE TURN IS WAITING ON"));
+    REQUIRE(has(f, "RUNNING IN THE BACKGROUND"));
+    REQUIRE(has(f, "FINISHED"));
+    CHECK(f.find("THE TURN IS WAITING ON") < f.find("coder"));
+    CHECK(f.find("coder") < f.find("RUNNING IN THE BACKGROUND"));
+    CHECK(f.find("RUNNING IN THE BACKGROUND") < f.find("explorer"));
+    CHECK(f.find("explorer") < f.find("FINISHED"));
+    CHECK(f.find("FINISHED") < f.find("reviewer"));
     CHECK(has(f, "explorer"));
     CHECK(has(f, "Map the auth flow"));
-    CHECK(has(f, "\xe2\x86\x97 "));     // ↗ in the background
+    CHECK(has(f, "Its report is posted in the thread when it finishes"));   // what happens next
     CHECK(has(f, "1 queued"));
     CHECK(has(f, "turn 7/64"));
     CHECK(has(f, "claude-sonnet-4-5"));
@@ -178,13 +194,12 @@ TEST_CASE("agents panel: rows, detail, message box") {
 
 TEST_CASE("agents panel: an attached runner offers ^B, a finished one its report") {
     install_stub_deps();
-    Model m = open_with(sample());
-    auto [m1, c1] = app::update(std::move(m), Msg{AgentsMove{+1}});
+    Model m1 = open_with(sample());
     CHECK(m1.ui.panel.get<pn::Agents>()->selected == "sa-2c2b9");
     const auto f = frame(m1);
     CHECK(has(f, "b background"));
     CHECK(has(f, "starting"));
-    auto [m2, c2] = app::update(std::move(m1), Msg{AgentsMove{+1}});
+    auto [m2, c2] = app::update(std::move(m1), Msg{AgentsMove{+2}});
     CHECK(m2.ui.panel.get<pn::Agents>()->selected == "sa-3d3ca");
     const auto g = frame(m2);
     CHECK(has(g, "done"));
@@ -197,7 +212,7 @@ TEST_CASE("agents panel: an attached runner offers ^B, a finished one its report
 
 TEST_CASE("agents panel: the two-press stop") {
     install_stub_deps();
-    Model m = open_with(sample());
+    Model m = open_on_explorer();
     auto [m3, c3] = app::update(std::move(m), Msg{AgentsStop{}});
     CHECK(m3.ui.panel.get<pn::Agents>()->confirm_stop);
     CHECK(c3.is_none());
@@ -209,9 +224,50 @@ TEST_CASE("agents panel: the two-press stop") {
     CHECK_FALSE(m5.ui.panel.get<pn::Agents>());
 }
 
-TEST_CASE("agents: going inside an agent shows its conversation, and Esc comes back") {
+TEST_CASE("agents panel: b moves what the turn waits on, and answers on every row") {
     install_stub_deps();
     Model m = open_with(sample());
+    REQUIRE(m.ui.panel.get<pn::Agents>()->selected == "sa-2c2b9");   // coder: the turn waits on it
+    auto [m1, c1] = app::update(std::move(m), Msg{AgentsBackground{}});
+    CHECK_FALSE(c1.is_none());
+    CHECK(has(m1.s.status, "\xe2\x86\x97 moved to the background \xc2\xb7 its report arrives when it's done \xc2\xb7 coder"));
+    // Already there, or over: the key says so rather than doing nothing.
+    Model m2 = app::update(std::move(m1), Msg{AgentsMove{+1}}).first;
+    m2 = app::update(std::move(m2), Msg{AgentsBackground{}}).first;
+    CHECK(has(m2.s.status, "explorer is already in the background"));
+    Model m3 = app::update(std::move(m2), Msg{AgentsMove{+9}}).first;
+    m3 = app::update(std::move(m3), Msg{AgentsBackground{}}).first;
+    CHECK(has(m3.s.status, "reviewer has finished"));
+}
+
+TEST_CASE("agents: inside one the turn waits on, Ctrl+B moves that one") {
+    install_stub_deps();
+    const maya::KeyEvent ctrl_b{maya::CharKey{U'b'}, {.ctrl = true}, {}};
+    Model m = app::update(open_with(sample()), Msg{OpenAgentView{"sa-2c2b9"}}).first;   // coder
+    REQUIRE(m.ui.agent_view);
+    CHECK(has(screen(m), "ctrl+b background \xc2\xb7 esc back"));   // the footer offers it
+    m.ui.composer.text = "a note for coder";
+    auto key = app::on_key(m, ctrl_b);
+    REQUIRE(key);
+    auto [m1, c1] = app::update(std::move(m), std::move(*key));
+    CHECK_FALSE(c1.is_none());
+    CHECK(has(m1.s.status, "moved to the background \xc2\xb7 its report arrives when it's done \xc2\xb7 coder"));
+    CHECK(m1.ui.composer.text == "a note for coder");   // the box is never sent
+    CHECK(m1.ui.agent_view);                             // and you stay where you were
+
+    // One already in the background: no offer, and the key says why.
+    Model e = app::update(open_with(sample()), Msg{OpenAgentView{"sa-1b1a8"}}).first;
+    CHECK_FALSE(has(screen(e), "ctrl+b background"));
+    e = app::update(std::move(e), Msg{MoveToBackground{}}).first;
+    CHECK(has(e.s.status, "explorer is already in the background"));
+    Model r = app::update(open_with(sample()), Msg{OpenAgentView{"sa-3d3ca"}}).first;
+    r = app::update(std::move(r), Msg{MoveToBackground{}}).first;
+    CHECK(has(r.s.status, "reviewer has finished"));
+}
+
+TEST_CASE("agents: going inside an agent shows its conversation, and Esc comes back") {
+    install_stub_deps();
+    Model m = open_on_explorer();
     m.ui.composer.text = "half-written main draft";
     // Enter in ^D goes inside the selected agent.
     auto [m1, c1] = app::update(std::move(m), Msg{AgentsSend{}});
@@ -264,7 +320,7 @@ TEST_CASE("agents: going inside an agent shows its conversation, and Esc comes b
 
 TEST_CASE("agents: the window scrolls through a long agent conversation") {
     install_stub_deps();
-    Model m = open_with(sample());
+    Model m = open_on_explorer();
     auto [m1, c1] = app::update(std::move(m), Msg{AgentsSend{}});
     tools::agent_jobs::Transcript t;
     t.rev = 1; t.live = true;
@@ -332,7 +388,7 @@ TEST_CASE("agents: the window scrolls through a long agent conversation") {
 
 TEST_CASE("agents: inside an agent there's no welcome screen, and the status bar is its state") {
     install_stub_deps();
-    Model m = open_with(sample());
+    Model m = open_on_explorer();
     auto [m1, c1] = app::update(std::move(m), Msg{AgentsSend{}});
     REQUIRE(m1.ui.agent_view);
     // Before its transcript lands: a quiet row, never the main splash.
@@ -431,8 +487,7 @@ TEST_CASE("agents: Esc inside a nested agent goes up to its parent") {
 
 TEST_CASE("agents panel: the selection follows its agent across snapshots") {
     install_stub_deps();
-    Model m = open_with(sample());
-    auto [m1, c1] = app::update(std::move(m), Msg{AgentsMove{+1}});
+    Model m1 = open_with(sample());   // the cursor starts on the coder
     auto agents = sample();
     agents.erase(agents.begin());   // the explorer rolled off
     auto [m2, c2] = app::update(std::move(m1), Msg{AgentsChanged{agents}});
@@ -458,24 +513,26 @@ TEST_CASE("agents: the composer's chip counts working agents, keeps time, and tu
     CHECK(ui::composer_config(m).agents.empty());
     auto [m1, c1] = app::update(std::move(m), Msg{AgentsChanged{sample()}});
     const auto cfg = ui::composer_config(m1);
-    CHECK(cfg.agents.starts_with("2 agents \xc2\xb7 "));
-    CHECK((cfg.agents.ends_with("s") || cfg.agents.ends_with("m")));   // "… · 45s", a clock
+    CHECK(cfg.agents.starts_with("2 agents "));
+    CHECK((cfg.agents.ends_with("s") || cfg.agents.ends_with("m")));   // "… 45s", a clock
+    CHECK(cfg.agents_key == "^D");                      // the door to them
+    CHECK(cfg.agents_glyph == ui::mark::external);      // one of them is in the background
     CHECK(cfg.agents_color == maya::look::ink::warn);   // the explorer has an unread message
     const auto box = maya::render_to_string(maya::Composer{cfg}.build(), 100);
     if (std::getenv("XIBE_SHOW_FRAMES")) std::printf("%s\n", box.c_str());
-    CHECK(has(box, "\xe2\x97\x86 2 agents"));
+    CHECK(has(box, "\xe2\x86\x97 2 agents"));   // ↗: one of them is in the background
+    CHECK(has(box, "^D"));
     // A working agent keeps a slow clock running even when nothing else moves.
     CHECK(app::subs_key(m1).agents_working);
 }
 
 TEST_CASE("agents panel: an attached runner says the turn waits on it") {
     install_stub_deps();
-    Model m = open_with(sample());
-    auto [m1, c1] = app::update(std::move(m), Msg{AgentsMove{+1}});
+    Model m1 = open_with(sample());   // opens on it: it is the top row
     CHECK(has(frame(m1), "The turn is waiting on it"));
 }
 
-TEST_CASE("agents: a report lands as an Agent report card, not a user bubble") {
+TEST_CASE("agents: a report lands as a background card, not a user bubble") {
     install_stub_deps();
     Model m;
     Message u;
@@ -487,11 +544,12 @@ TEST_CASE("agents: a report lands as an Agent report card, not a user bubble") {
              "l3\nl4\nl5\nl6\nl7";
     m.d.current.messages.push_back(u);
     const auto cfg = ui::turn_config(m.d.current.messages[0], 0, 1, m);
-    CHECK(cfg.label == "Agent report");
+    CHECK(cfg.label == "Agent finished");
     CHECK_FALSE(cfg.from_user);
     const auto out = maya::render_to_string(maya::Turn{cfg}.build(), 100);
     if (std::getenv("XIBE_SHOW_FRAMES")) std::printf("%s\n", out.c_str());
-    // The same card a subagent gets in the foreground.
+    CHECK(has(out, "BACKGROUND   Agent finished  sa-1b1a8"));
+    // Under that, the same card a subagent gets in the foreground.
     CHECK(has(out, "Agent"));
     CHECK(has(out, "explorer"));
     CHECK(has(out, "Map the auth flow"));
@@ -657,6 +715,7 @@ std::vector<tools::bg_jobs::Job> sample_jobs() {
     return {bad, dev};
 }
 Model step(Model m, Msg msg) { return app::update(std::move(m), std::move(msg)).first; }
+std::vector<std::string> pa_ids(const Model& m) { return ui::panel::agents::row_ids(m.d.agents, m.d.jobs); }
 }  // namespace
 
 TEST_CASE("background panel: commands sit under the agents, with their output") {
@@ -673,8 +732,12 @@ TEST_CASE("background panel: commands sit under the agents, with their output") 
     m = step(std::move(m), Msg{JobLogs{{{"proc-2", out}}}});
     auto f = frame(m);
     CHECK(has(f, "Background \xc2\xb7 1 running"));
-    CHECK(has(f, "COMMANDS"));
-    CHECK(has(f, "npm run dev   listening on :5173"));   // its row says how it's doing
+    CHECK(has(f, "RUNNING IN THE BACKGROUND"));
+    CHECK(has(f, "FINISHED"));
+    CHECK_FALSE(has(f, "THE TURN IS WAITING ON"));       // nothing holds the turn up
+    CHECK(has(f, "$ npm test   exit 1   FAIL login"));   // "$": a command, not an agent
+    CHECK(has(f, "$ npm run dev   listening on :5173"));   // its row says how it's doing
+    CHECK(has(f, "Its result is posted in the thread when it ends"));
     CHECK(has(f, "exit 1"));
     CHECK(has(f, "x stop"));
     CHECK_FALSE(has(f, "go inside"));
@@ -694,10 +757,12 @@ TEST_CASE("background panel: commands sit under the agents, with their output") 
     CHECK(has(f, "listening on :5173"));         // the server's row is still live
     CHECK_FALSE(has(f, "x stop"));
 
-    // With agents too, one cursor walks both.
+    // With agents too, one cursor walks both: running work of either kind
+    // comes before anything that has ended.
     m = step(std::move(m), Msg{AgentsChanged{sample()}});
+    CHECK((pa_ids(m) == std::vector<std::string>{"sa-2c2b9", "sa-1b1a8", "proc-2", "sa-3d3ca", "proc-1"}));
     m = step(std::move(m), Msg{AgentsMove{-1000}});
-    CHECK(m.ui.panel.get<pn::Agents>()->selected == "sa-1b1a8");
+    CHECK(m.ui.panel.get<pn::Agents>()->selected == "sa-2c2b9");
     m = step(std::move(m), Msg{AgentsMove{+1000}});
     CHECK(m.ui.panel.get<pn::Agents>()->selected == "proc-1");
     CHECK(app::subs_key(step(std::move(m), Msg{CloseAgents{}})).job_logs.empty());
@@ -725,6 +790,8 @@ TEST_CASE("background: the chip names commands, and quitting with one running as
     install_stub_deps();
     Model m = step(Model{}, Msg{JobsChanged{sample_jobs()}});
     CHECK(ui::composer_config(m).agents == "npm run dev 1m");
+    CHECK(ui::composer_config(m).agents_glyph == ui::mark::external);   // the cards' own mark
+    CHECK(ui::composer_config(m).agents_key == "^D");
     CHECK_FALSE(app::subs_key(m).agents_working);   // not the once-a-second clock
     CHECK(app::subs_key(m).jobs_running);
     const Model both = step(step(Model{}, Msg{JobsChanged{sample_jobs()}}), Msg{AgentsChanged{sample()}});

@@ -310,7 +310,7 @@ maya::ToolBodyPreview::Config tool_body_preview_config(
         detail::bash_body(tc, out);
         // Nothing printed: the header says it all. The fallback would show
         // the raw reply, which is the tool's notes to the model.
-        if (n == kBackgroundJob || !session_reply(tc).state.empty()) return out;
+        if (n == kBackgroundJob || went_to_background(tc) || !session_reply(tc).state.empty()) return out;
         generic_lifecycle_body(tc, out);
         return out;
     }
@@ -361,6 +361,9 @@ maya::ToolBodyPreview::Config tool_body_preview_config(
 
     if (n == "task") {
         detail::task_body(tc, out);
+        // Started or moved to the background: the card says where it went,
+        // and the reply is the tool's note to the model.
+        if (went_to_background(tc)) return out;
         generic_lifecycle_body(tc, out);
         return out;
     }

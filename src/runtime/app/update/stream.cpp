@@ -1471,9 +1471,16 @@ Cmd stream_update(Model& m, msg::StreamMsg sm) {
             // Fresh stream is alive — wipe any leftover toast (retry
             // countdown, "error: …", "cancelled") from the previous
             // attempt so the status row doesn't show a stale message
-            // on top of a healthy connection.
-            m.s.status.clear();
-            m.s.status_until = {};
+            // on top of a healthy connection. A toast on its own clock is
+            // not about the connection: it answers something that just
+            // happened (Ctrl+B moved a command, a background job ended),
+            // and the next step starting a second later must not eat it.
+            if (const bool timed = m.s.status_until.time_since_epoch().count() != 0
+                                && m.s.status_until > m.now;
+                !timed || is_retry_status(m.s.status)) {
+                m.s.status.clear();
+                m.s.status_until = {};
+            }
             // Stamp the turn's TRUE author onto the assistant message now
             // that the wire is live. launch_stream resolved the role model a
             // moment ago; recording it here (rather than reading the live

@@ -48,14 +48,8 @@ bool bash_body(const ToolUse& tc, maya::ToolBodyPreview::Config& out) {
             return true;
         }
         if (went_to_background(tc)) {
+            // What it printed by then; the card says where it went.
             terminal_output(output_before_background(tc), false);
-            if (out.kind == Kind::BashOutput) return true;
-            // Past tense: the card is sealed and must stay true after it ends.
-            out.kind = Kind::CodeBlock;
-            out.text = "Left running; its result arrives in this thread. ^D to watch it.";
-            out.text_color = text_secondary;
-            out.colorize = false;
-            out.show_all = true;
             return true;
         }
         if (auto reply = session_reply(tc); !reply.state.empty()) {

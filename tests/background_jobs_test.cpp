@@ -258,10 +258,11 @@ TEST_CASE("bg reducer: mid-turn, the user hears at once that a job ended") {
         return m;
     };
     auto m = send(busy(), Msg{BackgroundJobDone{"proc-1", kNotice, false, "t-bg", 1}});
-    CHECK(m.s.status.find("npm test exited 1") != std::string::npos);
+    CHECK(m.s.status.find("exit 1 in the background") != std::string::npos);   // the outcome first
+    CHECK(m.s.status.find("npm test") != std::string::npos);
     CHECK(m.d.pending_bg_notices.size() == 1);
     m = send(busy(), Msg{BackgroundJobDone{"proc-1", kNotice, false, "t-bg", 0}});
-    CHECK(m.s.status.find("npm test finished") != std::string::npos);
+    CHECK(m.s.status.find("finished in the background \xc2\xb7 npm test") != std::string::npos);
     m = send(busy(), Msg{BackgroundJobDone{"proc-1", bg::format_stopped("proc-1", "npm test"),
                                            false, "t-bg", 143}});
     CHECK(m.s.status == "Stopped npm test");

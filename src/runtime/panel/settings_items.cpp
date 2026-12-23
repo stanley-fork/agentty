@@ -214,14 +214,15 @@ std::vector<Item> general(const Model& m) {
         out.push_back(std::move(i));
     }
     {
-        // What a background job that ends while you're idle does. During a
-        // turn its notice always rides the next tool result.
+        // What a background command that ends while you're idle does. During
+        // a turn its notice always rides the next tool result. (A subagent's
+        // report always lands in the thread.)
         const auto& v = m.d.persisted.background_notify;
         Item i;
-        i.primary   = "Background jobs";
+        i.primary   = "Background commands";
         i.secondary = v == "off"     ? "silent \xc2\xb7 the agent checks on them itself"
-                    : v == "message" ? "note \xc2\xb7 a finished job posts its result; you decide"
-                                     : "react \xc2\xb7 a finished job starts a turn so the agent follows up";
+                    : v == "message" ? "note \xc2\xb7 a finished command posts its result; you decide"
+                                     : "react \xc2\xb7 a finished command starts a turn so the agent follows up";
         i.hint   = "Enter: next";
         i.action = Action::CycleBackgroundNotify;
         i.control = Item::Control::Cycle;

@@ -7,7 +7,11 @@
 //           foreground on purpose and has no session to hand off to)
 //   task    an attached subagent (not one already started in the background,
 //           a steer, or a stop: those return at once)
-
+//
+// The key moves work and nothing else: it frees the turn from everything it
+// is waiting on, so messages already queued (sent with Enter) go in, and the
+// draft still in the box stays there. Inside a subagent's view it means the
+// one on screen (viewed_attached).
 #include <algorithm>
 #include <chrono>
 #include <string>
@@ -15,6 +19,7 @@
 #include <vector>
 
 #include "xibe/runtime/model.hpp"
+#include "xibe/runtime/view/look.hpp"
 
 namespace xibe::ui {
 
@@ -83,6 +88,60 @@ struct Backgroundable {
         s = s.substr(0, cut) + "\xe2\x80\xa6";
     }
     return s;
+}
+
+// The subagent on screen (Ctrl+D, Enter), if something is still waiting on
+// it: inside its view, that is what Ctrl+B moves.
+[[nodiscard]] inline const tools::agent_jobs::Info* viewed_attached(const Model& m) {
+    if (!m.ui.agent_view) return nullptr;
+    for (const auto& a : m.d.agents)
+        if (a.id == m.ui.agent_view->id)
+            return a.state == tools::agent_jobs::State::Running && !a.background ? &a : nullptr;
+    return nullptr;
+}
+
+// The toast for a move: what happened, what comes next, which one. In that
+// order because the bar cuts from the right, and the name is on the card
+// anyway.
+[[nodiscard]] inline std::string moved_toast(std::size_t n, std::string_view next,
+                                             std::string_view which = {}) {
+    std::string s = std::string{mark::external} + " "
+                  + (n > 1 ? std::to_string(n) + " " : std::string{}) + "moved to the background";
+    if (!next.empty())  s += " \xc2\xb7 " + std::string{next};
+    if (!which.empty()) s += " \xc2\xb7 " + std::string{which};
+    return s;
+}
+
+// Why Ctrl+B moved nothing, for the toast. "Nothing is running" is only
+// true when idle; said while a command is plainly on screen it reads as a
+// broken key.
+[[nodiscard]] inline std::string why_not_backgroundable(const Model& m) {
+    // Inside a subagent the key means the one on screen.
+    if (const auto& v = m.ui.agent_view) {
+        for (const auto& a : m.d.agents)
+            if (a.id == v->id)
+                return a.state != tools::agent_jobs::State::Running
+                    ? a.agent_type + " has finished \xc2\xb7 nothing to move"
+                    : a.agent_type + " is already in the background";
+        return "that agent is no longer in the list \xc2\xb7 Esc goes back";
+    }
+    if (!m.s.active()) return "nothing is running that can move to the background";
+    const ToolUse* other = nullptr;
+    const auto& msgs = m.d.current.messages;
+    for (std::size_t i = msgs.size(); i-- > 0;) {
+        if (msgs[i].opens_turn()) break;
+        for (const auto& tc : msgs[i].tool_calls) {
+            if (!tc.is_running()) continue;
+            if (std::ranges::find(m.d.detaching, tc.id.value) != m.d.detaching.end())
+                return "already moving to the background";
+            if (tc.name.value == "shell")   // on_timeout:"kill": no session to hand off to
+                return "`" + background_label(tc) + "` can't move \xc2\xb7 it was started to stop at "
+                       "its time limit";
+            other = &tc;
+        }
+    }
+    if (other) return "only a running command or subagent can move to the background";
+    return "nothing to move \xc2\xb7 the agent is writing, not waiting on a command";
 }
 
 } // namespace xibe::ui

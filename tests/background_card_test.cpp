@@ -127,7 +127,13 @@ TEST_CASE("bg notice: in front of a tool result, the result stays whole") {
 TEST_CASE("bg card: a finished command looks like a command's card") {
     const auto f = draw({user(bg::format_notice("proc-1", "cd . && CI=1 npm test 2>&1 | tail", 1, 12300,
                                                 lines(1, 24)))});
-    CHECK(has(f, "Command failed"));
+    // One strip, on the card, says where it came from, what happened, which.
+    CHECK(has(f, "\xe2\x86\x99 BACKGROUND   Command failed  proc-1 \xc2\xb7 "));
+    CHECK(f.find("Command failed") == f.rfind("Command failed"));
+    CHECK(f.find("BACKGROUND") < f.find("Shell"));
+    CHECK_FALSE(has(f, "\xe2\x86\x97"));   // ↗ is for work that left
+    CHECK_FALSE(has(f, "A C T I O N S"));  // the agent did nothing here
+    CHECK_FALSE(has(f, "1/1 action"));
     CHECK(has(f, "\xe2\x9c\x97"));
     CHECK(has(f, "npm test"));
     CHECK_FALSE(has(f, "CI=1"));
@@ -149,7 +155,7 @@ TEST_CASE("bg card: a finished command looks like a command's card") {
     CHECK(has(v, "vite  \xc2\xb7  exit 1"));
 }
 
-TEST_CASE("bg card: several at once share a header, in every shape and width") {
+TEST_CASE("bg card: several at once each say what they are, in every shape and width") {
     const std::string text = bg::format_notice("proc-1", "npm test", 0, 3000, "12 passed\n") + "\n\n"
                            + bg::format_notice("proc-2", "make lint", 2, 65000, "bad.cpp:3: error: x\n") + "\n\n"
                            + "[background] subagent sa-1 (explorer: Map it) finished after 1m 5s.\n\n"
@@ -167,6 +173,9 @@ TEST_CASE("bg card: several at once share a header, in every shape and width") {
             CHECK(has(f, "make lint"));
             CHECK(has(f, "12 passed"));
             CHECK(has(f, "Found it."));
+            for (const char* s : {"Command finished", "Command failed", "Agent finished",
+                                  "proc-1", "proc-2", "sa-1"})
+                CHECK_MESSAGE(has(f, s), s);
             CHECK_FALSE(has(f, "session_id"));
             check_no_model_text(f);
         }
@@ -182,7 +191,8 @@ TEST_CASE("bg card: one that ends mid-turn gets its own card under the call it c
     CHECK(f.find("git status") < f.find("nothing to commit"));
     CHECK(f.find("nothing to commit") < f.find("npm test"));
     CHECK(f.find("npm test") < f.find("Grep"));
-    CHECK(has(f, "Background"));
+    CHECK(has(f, "BACKGROUND"));
+    CHECK(f.find("nothing to commit") < f.find("BACKGROUND"));
     check_no_model_text(f);
 }
 
@@ -194,7 +204,8 @@ TEST_CASE("bg card: a command left running isn't shown as done") {
     auto f = draw({user("go"), reply({left})});
     CHECK(has(f, "\xe2\x86\x97"));
     CHECK_FALSE(has(f, "\xe2\x9c\x93"));
-    CHECK(has(f, "in the background"));
+    CHECK(has(f, "Not done after 1s \xc2\xb7 in the background as proc-1 \xc2\xb7 ^D to watch"));   // why it left, and the id its card comes back with
+    CHECK_FALSE(has(f, "BACKGROUND"));              // it hasn't yet
     CHECK(has(f, "listening on :5173"));
     CHECK_FALSE(has(f, "1.1s"));            // how long the call waited, not how long it took
     check_no_model_text(f);
@@ -203,8 +214,40 @@ TEST_CASE("bg card: a command left running isn't shown as done") {
         "Started proc-2 (proc-2): vite\nStatus: running. Poll with process_poll \"proc-2\", stop with "
         "process_stop.\nlog: /tmp/2.log\nWhen it exits you'll be told automatically (exit code + last "
         "output); no need to poll just to wait for it.")})});
-    CHECK(has(f, "its result arrives in this thread"));
+    CHECK(has(f, "Started in the background as proc-2 \xc2\xb7 ^D to watch"));
+    CHECK(has(f, "Shell"));                  // a command, like the card it comes back as
+    CHECK_FALSE(has(f, "Process Start"));
     check_no_model_text(f);
+
+    // A subagent started in the background: the reply is for the model.
+    f = draw({user("go"), reply({done("task", {{"agent_type", "explorer"}, {"prompt", "Map the auth flow"},
+                                             {"background", true}},
+        "Started sa-1a (explorer) in the background. Keep working or answer the user; its report "
+        "arrives as a message when it finishes. Don't poll.\nsession_id: sa-1a")})});
+    CHECK(has(f, "Started in the background as sa-1a \xc2\xb7 ^D to go inside"));
+    CHECK_FALSE(has(f, "Keep working"));
+    CHECK_FALSE(has(f, "session_id"));
+
+    // No time in the note: the call's own limit, else no number at all.
+    const std::string_view kNote = "Output so far:\n\n```\nx\n```\n\n[still running as background session proc-7]";
+    CHECK(ui::background_departure(done("shell", {{"command", "make"}, {"timeout", 90}}, std::string{kNote}))
+              == "Not done after 1m 30s \xc2\xb7 in the background as proc-7 \xc2\xb7 ^D to watch");
+    CHECK(ui::background_departure(done("shell", {{"command", "make"}}, std::string{kNote}))
+              .starts_with("Not done in time \xc2\xb7 in the background as proc-7 "));
+    // One row at 80 columns, at its longest.
+    CHECK(ui::background_departure(done("shell", {{"command", "make"}, {"timeout", 599}},
+              "Output so far:\n\n```\nx\n```\n\n[still running as background session proc-123]")).size() <= 72);
+    check_no_model_text(f);
+
+    CHECK(ui::background_departure(done("task", {}, "Started sa-1a (explorer) in the background. Keep"))
+              .starts_with("Started in the background as sa-1a "));
+    CHECK(ui::background_departure(done("task", {}, "The user moved sa-1a (explorer) to the background"))
+              .starts_with("You moved it to the background as sa-1a "));
+    CHECK(ui::background_departure(done("shell", {{"command", "make"}},
+              "Output so far:\n\n```\nx\n```\n\n[the user moved this to the background after 3s so the "
+              "conversation can go on. It is still running as background session proc-4. You will"))
+              .starts_with("You moved it to the background as proc-4 "));
+    CHECK(ui::background_departure(done("shell", {{"command", "ls"}}, "a")).empty());
 
     // Output that only mentions a session is a finished command.
     CHECK(ui::tool_event_status(done("shell", {{"command", "cat x"}}, "still running as background session proc-1"))

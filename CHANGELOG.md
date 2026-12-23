@@ -8,18 +8,28 @@ All notable changes to xibe (called agentty up to 0.9.77). Versions follow [SemV
 - **Finished background work gets a real card.** A command or subagent that
   ends in the background now shows in the thread like any other call: ✓ or
   ✗, how long it took, what it was, its exit code and the end of its
-  output, under a line that says what happened (`↗ Command failed`).
+  output. A strip across the top of the card, the same colour whether it
+  worked or failed, says it came from the background, what happened, which
+  job it was and when (`↙ BACKGROUND  Command failed  proc-2 · 16:42`).
   It used to be loose text with notes meant for the model in it, showing
   the start of the last lines instead of the end. One that ends mid-turn
   has its own card too; its text used to be pasted into the next call's.
   Ctrl+O opens the whole report or output.
-- **A command left running is marked `↗`, not `✓`.** Its card says it went
-  to the background and shows only what it printed.
+- **A command left running is marked `↗`, not `✓`, and says why it left.**
+  Its card shows what it printed, then one line: `↗ Started in the
+  background as proc-2`, `↗ Not done after 2m · in the background as
+  proc-2`, or `↗ You moved it to the background as proc-2`. That is the
+  name its card comes back with. A subagent started in the background says
+  the same, and no longer shows the reply written for the model.
 - **You can always see what runs in the background.** The composer names
-  it (`◆ npm run dev 12m · cargo watch 3m +1`), by the command itself, not
-  the `cd … && timeout … | tail` around it. Ctrl+D lists every command the
-  agent left running (a dev server, a long build, one you moved with
-  Ctrl+B) under the subagents, each with the last line it printed; Enter
+  it (`↗ npm run dev 12m · cargo watch 3m +1 ^D`), by the command itself, not
+  the `cd … && timeout … | tail` around it, with the cards' own `↗` and
+  the key that opens it. Ctrl+D is called **Background** whatever is in
+  it, and groups subagents and commands together by what you can do about
+  them: what the turn is waiting on, what is running in the background,
+  what has finished. Commands start with `$`, each with how it
+  ended and the last line it printed; the selected one says what happens
+  when it ends. Enter
   shows more of its output, `x` twice stops it (the agent is told you did,
   and no turn starts for it), and an ended one shows its exit code. When a
   command ends while the agent is busy, a toast says so, and quitting with
@@ -74,11 +84,36 @@ All notable changes to xibe (called agentty up to 0.9.77). Versions follow [SemV
   changes directory or can't be parsed keeps its place in the order.
 
 ### Changed
-- **Ctrl+B only moves work to the background.** It used to start Loop when
+- **Ctrl+B moves work to the background and does nothing else.** It no
+  longer sends what is in the box: a half-typed message stays where it is,
+  cursor and all. Messages you already queued with Enter still go in at
+  once, since they were waiting behind the same work, and the toast says so
+  (`↗ moved to the background · your queued message goes in now · npm
+  test`). While you type, the footer reads `↵ queues · then ctrl+b sends it
+  now`. Inside a subagent the key now moves the one on screen (it used to
+  refuse and send you back to the main screen), and the footer there offers
+  it whenever something is waiting on that agent. `b` in Ctrl+D shows the
+  same toast, and on a row that is already in the background or finished it
+  says so instead of doing nothing.
+  It also used to start Loop when
   nothing was running, so the same key could send your message over and
   over. Loop is now `/loop <message>`: it sends the message again after
   every turn. Esc stops it, and **Stop looping** in Ctrl+K lets the current
   turn finish first.
+- **Background work has one name everywhere.** Ctrl+D, its palette entry
+  and the welcome screen's hint all say **Background** (it was "Agents"
+  until a command joined the list). The setting **Background jobs** is now
+  **Background commands**, which is what it governs; the key in
+  `settings.json` is unchanged. A `process_start` card is titled **Shell**,
+  like the card its command comes back as. Ctrl+D opens with the top row
+  selected (what the turn is waiting on, else what is running). The toast
+  for a command that ends mid-turn leads with the outcome (`✗ exit 1 in the
+  background · ^D · npm test`), so a long command no longer cuts it off.
+  Ctrl+B's own toast does the same (`↗ moved to the background · ^D to
+  watch · npm test`), and when it can't move what is running
+  it says why instead of "nothing is running".
+  [Background work](https://xibe.ai/docs/background) explains all of it on
+  one page.
 
 ### Fixed
 - **Background notices aren't treated as your messages.** ↑ in the composer

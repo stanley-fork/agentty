@@ -65,14 +65,18 @@ TEST_CASE("settings search: \"retry\" finds and opens Keep retrying on errors") 
     CHECK(back->query == "retry");
 }
 
-TEST_CASE("settings: Background jobs cycles react, note, silent and saves") {
+TEST_CASE("settings: Background commands cycles react, note, silent and saves") {
     Model m;
     m = app::update(std::move(m), Msg{OpenSettingsList{se::Category::General}}).first;
     const auto row_of = [](const Model& mm) {
         const auto rows = se::items_for(mm, se::Category::General);
         for (int i = 0; i < static_cast<int>(rows.size()); ++i)
-            if (rows[static_cast<std::size_t>(i)].action == se::Action::CycleBackgroundNotify)
+            if (rows[static_cast<std::size_t>(i)].action == se::Action::CycleBackgroundNotify) {
+                // Named for what it governs; "job" is not a word the UI uses.
+                CHECK(rows[static_cast<std::size_t>(i)].primary == "Background commands");
+                CHECK(rows[static_cast<std::size_t>(i)].secondary.find("job") == std::string::npos);
                 return std::pair{i, rows[static_cast<std::size_t>(i)].secondary};
+            }
         return std::pair{-1, std::string{}};
     };
     auto [idx, text] = row_of(m);

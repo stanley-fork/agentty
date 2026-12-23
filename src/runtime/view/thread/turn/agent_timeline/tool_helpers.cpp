@@ -38,8 +38,8 @@ std::string tool_display_name(const std::string& n) {
     if (n == "move")            return "Move";
     if (n == "remove")          return "Remove";
     if (n == "shell")           return "Shell";
-    if (n == kBackgroundJob)    return "Background";
-    if (n == "process_start")   return "Process Start";
+    if (n == kBackgroundJob)    return "Shell";   // the card's strip says it was in the background
+    if (n == "process_start")   return "Shell";   // a command, like the card it comes back as
     if (n == "process_poll")    return "Process Poll";
     if (n == "process_stop")    return "Process Stop";
     if (n == "grep")            return "Grep";
@@ -616,7 +616,7 @@ static std::string tool_timeline_detail_base(const ToolUse& tc) {
         if (auto nl = cmd.find('\n'); nl != std::string::npos)
             cmd = cmd.substr(0, nl) + std::string{" "} + ui::mark::ellipsis;
         if (tc.is_done()) {
-            if (went_to_background(tc)) return cmd + ui::mark::gap_sep + "in the background";
+            if (went_to_background(tc)) return cmd;   // the card says so (background_departure)
             int rc = parse_exit_code(card_output(tc));
             if (rc != 0) cmd += "  \xc2\xb7  exit " + std::to_string(rc);
         }
@@ -627,7 +627,6 @@ static std::string tool_timeline_detail_base(const ToolUse& tc) {
         if (cmd.empty()) return ui::mark::ellipsis;
         if (auto nl = cmd.find('\n'); nl != std::string::npos)
             cmd = cmd.substr(0, nl) + std::string{" "} + ui::mark::ellipsis;
-        if (went_to_background(tc)) cmd += ui::mark::gap_sep + std::string{"in the background"};
         return cmd;
     }
     // Work that ended after its call returned: named as a person would, its
@@ -1092,10 +1091,7 @@ static std::string tool_timeline_detail_base(const ToolUse& tc) {
             const std::string_view out = card_output(tc);
             // Started in (or moved to) the background: the card settles at
             // once and the live view is the Agents panel (^D).
-            if (went_to_background(tc)) {
-                detail += ui::mark::gap_sep + std::string{"in the background"};
-                return detail;
-            }
+            if (went_to_background(tc)) return detail;
             if (auto p = out.find("report ("); p != std::string::npos) {
                 if (auto end = out.find(')', p); end != std::string::npos) {
                     // "(type, N turns)" — keep only the "N turns" half; the

@@ -265,7 +265,7 @@ Editing the code? `cmake --preset debug` rebuilds in about 1.7 s after a one-lin
 - **Zed, JetBrains (ACP):** `xibe acp`. Zed setting below. [Docs ↗](https://xibe.ai/docs/acp/)
 - **MCP, both ways:** `xibe mcp-serve` exposes the native tools; servers in `.xibe/mcp.json`
   join them; `xibe mcp import` copies yours from another tool. [Docs ↗](https://xibe.ai/docs/mcp/)
-- **Loop a prompt (`^B`):** resends after every turn until you press `^B` again, with backoff on
+- **Loop a prompt (`/loop <message>`):** resends after every turn until you press Esc, with backoff on
   errors and a `⟳ LOOP ×N` chip so it never looks idle.
 - **Run code blocks (`^G`):** runs a block from the last reply on your real terminal, then lets you
   attach the output. [Details](docs/RUN_CODE_BLOCK.md)

@@ -281,7 +281,7 @@ TEST_CASE("background: what Ctrl+B can move") {
     CHECK(ui::backgroundable(idle).empty());
 }
 
-TEST_CASE("background: Ctrl+B moves the call and sends what's queued") {
+TEST_CASE("background: Ctrl+B moves the call and lets in what's queued") {
     install_stub_deps();
     Model m = running_call("shell", {{"command", "npm test"}});
     m.ui.composer.queued.push_back({"what does the parser return?", {}});
@@ -291,23 +291,47 @@ TEST_CASE("background: Ctrl+B moves the call and sends what's queued") {
     REQUIRE(m.d.detaching.size() == 1);
     CHECK(m.d.detaching.front() == "r1");
     CHECK_MESSAGE(m.ui.composer.queued.front().steer, "the question goes in with the result");
-    CHECK(m.s.status.find("`npm test` moved to the background") != std::string::npos);
-    CHECK(m.s.status.find("your message goes in now") != std::string::npos);
+    // What happened and what it did with your message come before the name:
+    // the bar cuts from the right.
+    CHECK(m.s.status.find("moved to the background \xc2\xb7 your queued message goes in now \xc2\xb7 `npm test`")
+          != std::string::npos);
+    CHECK(m.s.status.starts_with("\xe2\x86\x97"));   // ↗, the mark its card gets
     // Asked once: the hint stops offering it, a second press doesn't re-ask.
     CHECK(ui::backgroundable(m).empty());
+    // The agent's next step starts a moment later; the toast keeps its seconds.
+    m = send(std::move(m), Msg{StreamStarted{}});
+    CHECK(m.s.status.find("moved to the background") != std::string::npos);
+    // A retry notice is about the connection, so a live stream retires it.
+    m.s.status = "retrying (upstream cut off)\xe2\x80\xa6";
+    m = send(std::move(m), Msg{StreamStarted{}});
+    CHECK(m.s.status.empty());
 }
 
-TEST_CASE("background: what you typed goes in with it") {
+TEST_CASE("background: Ctrl+B never sends the box") {
     install_stub_deps();
     Model m = running_call("shell", {{"command", "npm test"}});
-    m.ui.composer.text = "while that runs, what does parse() return?";
+    m.ui.composer.text = "while that runs, what does parse() ret";   // half a thought
+    m.ui.composer.cursor = 12;
+    const auto before = m.d.current.messages.size();
     m = press(std::move(m), kCtrlB);
-    CHECK_FALSE(m.ui.composer.loop_armed);
-    CHECK(m.ui.composer.text.empty());
-    REQUIRE(m.ui.composer.queued.size() == 1);
-    CHECK(m.ui.composer.queued.front().steer);
-    CHECK(m.ui.composer.queued.front().text == "while that runs, what does parse() return?");
     CHECK(m.d.detaching.size() == 1);
+    CHECK(m.ui.composer.text == "while that runs, what does parse() ret");
+    CHECK(m.ui.composer.cursor == 12);
+    CHECK(m.ui.composer.queued.empty());
+    CHECK(m.d.current.messages.size() == before);
+    CHECK(m.s.status.find("moved to the background \xc2\xb7 ^D to watch \xc2\xb7 `npm test`")
+          != std::string::npos);
+    // The footer said so before the press: Enter queues, then the key lets it in.
+    Model typing = running_call("shell", {{"command", "npm test"}});
+    typing.ui.composer.text = "hi";
+    typing = press(std::move(typing), maya::KeyEvent{maya::SpecialKey::Enter, {}, {}});
+    REQUIRE(typing.ui.composer.queued.size() == 1);
+    CHECK_FALSE(typing.ui.composer.queued.front().steer);
+    typing.ui.composer.queued.push_back({"and one more", {}});
+    typing = press(std::move(typing), kCtrlB);
+    CHECK(typing.ui.composer.queued.front().steer);
+    CHECK(typing.ui.composer.queued.back().steer);
+    CHECK(typing.s.status.find("your 2 queued messages go in now") != std::string::npos);
 }
 
 TEST_CASE("background: the palette row does the same, and says so when there's nothing") {
@@ -316,11 +340,35 @@ TEST_CASE("background: the palette row does the same, and says so when there's n
                                     {"display_description", "Map the auth flow"}});
     m = send(std::move(m), Msg{MoveToBackground{}});
     CHECK(m.d.detaching.size() == 1);
-    CHECK(m.s.status.find("Map the auth flow moved to the background") != std::string::npos);
+    CHECK(m.s.status.find("moved to the background \xc2\xb7 ^D to go inside \xc2\xb7 Map the auth flow")
+          != std::string::npos);
 
     Model idle;
     idle = send(std::move(idle), Msg{MoveToBackground{}});
     CHECK(idle.s.status.find("nothing is running") != std::string::npos);
+}
+
+TEST_CASE("background: when Ctrl+B can't move what is running, it says why") {
+    install_stub_deps();
+    // A command that is plainly running, but was started to be killed.
+    Model m = press(running_call("shell", {{"command", "npm test"}, {"on_timeout", "kill"}}), kCtrlB);
+    CHECK(m.d.detaching.empty());
+    CHECK(m.s.status.find("`npm test` can't move") != std::string::npos);
+    CHECK(m.s.status.find("nothing is running") == std::string::npos);
+    // Some other tool: say what the key is for.
+    m = press(running_call("read", {{"path", "a"}}), kCtrlB);
+    CHECK(m.s.status.find("only a running command or subagent") != std::string::npos);
+    // A second press while the first is still taking effect.
+    m = press(press(running_call("shell", {{"command", "npm test"}}), kCtrlB), kCtrlB);
+    CHECK(m.d.detaching.size() == 1);
+    CHECK(m.s.status.find("already moving") != std::string::npos);
+    // Inside a subagent the key means the one on screen (agents_panel_test
+    // moves one); with that one gone from the list, it says so.
+    Model inside = running_call("shell", {{"command", "npm test"}});
+    inside.ui.agent_view = Model::UI::AgentView{};
+    inside = press(std::move(inside), kCtrlB);
+    CHECK(inside.d.detaching.empty());
+    CHECK(inside.s.status.find("no longer in the list") != std::string::npos);
 }
 
 TEST_CASE("background: with nothing to move, Ctrl+B says so and sends nothing") {

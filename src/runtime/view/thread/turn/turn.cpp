@@ -2100,26 +2100,21 @@ maya::Turn::Config turn_config(const Message& msg, std::size_t msg_idx,
 
     // Background work that ended (a subagent's report #156, a command's exit),
     // delivered as a User message the model reads in full. The user gets the
-    // cards the same work would have had in the foreground, under a header
-    // that says it is news, not something they typed.
+    // cards the same work would have had in the foreground, each under a strip
+    // that says it is back from the background (background_origin). The card
+    // is the whole turn: a header above it would only say the same again.
     if (msg.role == Role::User && tools::bg_notice::is_notice(msg.text)) {
-        using tools::bg_notice::Notice;
         const auto parsed = tools::bg_notice::parse_message(msg.text);
         const auto& notices = parsed.notices;
-        const bool only_agents = std::ranges::all_of(notices, &Notice::agent);
-        const bool failed = std::ranges::any_of(
-            notices, [](const Notice& n) { return n.end == Notice::End::Failed; });
-        cfg.glyph      = only_agents ? ui::mark::diamond : ui::mark::external;
-        cfg.label      = background_label(notices);
+        const std::string when = timestamp_hh_mm(msg.timestamp);
+        cfg.glyph      = ui::mark::returned;
+        cfg.label      = notices.empty() ? "Background" : background_label(notices);
         cfg.from_user  = false;
-        cfg.rail_color = failed ? status_error : only_agents ? role_brand_alt : status_info;
-        cfg.meta       = timestamp_hh_mm(msg.timestamp);
-        // What the user told an agent while it ran explains its report.
-        for (const auto& n : notices)
-            if (!n.told.empty())
-                cfg.body.emplace_back(maya::Turn::PlainText{.content = n.told, .color = role_brand_alt});
+        cfg.rail_color = role_background;
+        cfg.meta       = when;
+        cfg.untitled   = !notices.empty();
         if (!notices.empty()) {
-            const auto cards = background_cards(notices, msg.id.value);
+            const auto cards = background_cards(notices, msg.id.value, when);
             cfg.body.emplace_back(maya::Turn::Block{
                 .el = agent_timeline_element(cards, 0, cfg.rail_color),
                 .panel_top = true, .panel_bottom = true});

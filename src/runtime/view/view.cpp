@@ -30,6 +30,7 @@
 #include "xibe/runtime/view/palette.hpp"
 #include "xibe/runtime/view/look.hpp"
 #include "xibe/runtime/panel/agents.hpp"
+#include "xibe/runtime/backgroundable.hpp"
 
 namespace pn = xibe::ui::panel;
 
@@ -146,6 +147,8 @@ std::optional<maya::Element> agent_window(const Model& m, int cols) {
     // The keys, while the composer is covered. Typing uncovers it.
     wc.keys  = composer_covered(m);
     wc.write = v->live ? "message" : a && a->resumable ? "carry it on" : "";
+    // Something is waiting on this one: the key that frees it.
+    if (ui::viewed_attached(m)) wc.also = "ctrl+b background";
     wc.frame  = role_brand_alt;
     wc.scroll = &v->scroll;
     return maya::AgentWindow{std::move(wc)}.build();

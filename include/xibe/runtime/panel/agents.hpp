@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <cstdint>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -80,15 +81,6 @@ using State = tools::agent_jobs::State;
     return n;
 }
 
-// Where the cursor goes when nothing (or a vanished run) is selected: the
-// first running background agent, else the first row.
-[[nodiscard]] inline std::string default_selection(const std::vector<Info>& all) {
-    const auto rows = ordered(all);
-    for (const auto* a : rows)
-        if (a->state == State::Running && a->background) return a->id;
-    return rows.empty() ? std::string{} : rows.front()->id;
-}
-
 // ── Background commands, listed under the agents ───────────────────────
 using Job = tools::bg_jobs::Job;
 
@@ -155,25 +147,56 @@ using Job = tools::bg_jobs::Job;
     return out;
 }
 
+// The panel's rows, top to bottom, grouped by what you can do about them:
+// what the turn is waiting on (b frees the turn), what runs in the background,
+// what has ended. Agents and commands share a group; an agent's own
+// subagents stay under it, whatever their state.
+enum class Section : std::uint8_t { Waiting, Running, Finished };
+
+struct Row {
+    Section     section = Section::Finished;
+    const Info* agent   = nullptr;   // one of the two is set
+    const Job*  job     = nullptr;
+    int         depth   = 0;
+};
+
+[[nodiscard]] inline std::vector<Row> layout(const std::vector<Info>& agents,
+                                             const std::vector<Job>& jobs) {
+    std::vector<Row> out;
+    out.reserve(agents.size() + jobs.size());
+    const auto tree = ordered(agents);
+    const auto cmds = ordered_jobs(jobs);
+    for (const Section s : {Section::Waiting, Section::Running, Section::Finished}) {
+        Section under = Section::Finished;
+        for (const auto* a : tree) {
+            const bool root = a->parent.empty() || !find(agents, a->parent);
+            if (root)
+                under = a->state != State::Running ? Section::Finished
+                      : a->background              ? Section::Running : Section::Waiting;
+            if (under == s) out.push_back({s, a, nullptr, root ? 0 : depth(agents, *a)});
+        }
+        for (const auto* j : cmds)
+            if (s == (j->running ? Section::Running : Section::Finished))
+                out.push_back({s, nullptr, j, 0});
+    }
+    return out;
+}
+
 // Every row's id, top to bottom: what the cursor walks.
 [[nodiscard]] inline std::vector<std::string> row_ids(const std::vector<Info>& agents,
                                                       const std::vector<Job>& jobs) {
     std::vector<std::string> out;
-    for (const auto* a : ordered(agents))    out.push_back(a->id);
-    for (const auto* j : ordered_jobs(jobs)) out.push_back(j->id);
+    for (const auto& r : layout(agents, jobs)) out.push_back(r.agent ? r.agent->id : r.job->id);
     return out;
 }
 
-// A running background agent, else a running command when no agent is at
-// work, else the first row.
+// Where the cursor goes when nothing (or a vanished run) is selected: the
+// top row, which is the most pressing one (what holds the turn up, else what
+// is running, else what ended last).
 [[nodiscard]] inline std::string default_selection(const std::vector<Info>& agents,
                                                    const std::vector<Job>& jobs) {
-    if (running(agents, /*background_only=*/false) == 0)
-        for (const auto* j : ordered_jobs(jobs))
-            if (j->running) return j->id;
-    if (!agents.empty()) return default_selection(agents);
-    const auto rows = ordered_jobs(jobs);
-    return rows.empty() ? std::string{} : rows.front()->id;
+    const auto ids = row_ids(agents, jobs);
+    return ids.empty() ? std::string{} : ids.front();
 }
 
 }  // namespace xibe::ui::panel::agents

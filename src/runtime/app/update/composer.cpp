@@ -36,6 +36,7 @@
 #include "xibe/workspace/symbols.hpp"
 #include "xibe/runtime/view/helpers.hpp"
 #include "xibe/runtime/backgroundable.hpp"   // Ctrl+B: what can move (#167)
+#include "xibe/runtime/view/look.hpp"        // the ↗ in its toast
 
 namespace pn = xibe::ui::panel;
 
@@ -396,8 +397,22 @@ namespace {
 
 // Move to background (#167). One place for Ctrl+B, the palette row and
 // /background, so they can't disagree about what moves or what's said.
+//
+// The key moves work and never sends the box: a half-typed thought is not
+// a message. What it does release is what you already sent with Enter and
+// which was waiting behind the same call.
 Cmd move_to_background(Model& m) {
     auto& c = m.ui.composer;
+    // Inside a subagent the key means the one on screen.
+    if (m.ui.agent_view) {
+        const auto* a = ui::viewed_attached(m);
+        if (!a) return set_status_toast(m, ui::why_not_backgroundable(m));
+        AGT_LOG(Ui, Info, "composer.background", "agent={}", a->id);
+        return Cmd::batch(cmd::agent_to_background(a->id),
+                          set_status_toast(m, ui::moved_toast(1, "its report arrives when it's done",
+                                                              a->agent_type),
+                                           std::chrono::seconds{5}));
+    }
     // Calls that already returned don't need remembering.
     std::erase_if(m.d.detaching, [&](const std::string& id) {
         for (std::size_t i = m.ui.frozen_through; i < m.d.current.messages.size(); ++i)
@@ -406,47 +421,29 @@ Cmd move_to_background(Model& m) {
         return true;
     });
     const auto bgs = ui::backgroundable(m);
-    if (bgs.empty())
-        return set_status_toast(m, m.d.detaching.empty()
-            ? std::string{"nothing is running that can move to the background"}
-            : std::string{"already moving to the background"});
+    if (bgs.empty()) return set_status_toast(m, ui::why_not_backgroundable(m));
     std::vector<std::string> ids;
     for (const auto& b : bgs) {
         ids.push_back(b.call->id.value);
         m.d.detaching.push_back(b.call->id.value);
     }
-    // What you typed is what you wanted to say: it goes in with the
-    // result, before the agent's next step, rather than after the turn.
-    // (Under a /loop the box shows the looped prompt, which isn't a draft.)
-    if (!c.looping() && (!c.text.empty() || !c.attachments.empty())) {
-        ComposerState::QueuedMessage q;
-        q.text        = std::exchange(c.text, {});
-        q.attachments = std::exchange(c.attachments, {});
-        c.cursor = 0;
-        c.undo_stack.clear();
-        c.redo_stack.clear();
-        c.browsing = ComposerState::Live{};
-        c.draft_save.reset();
-        c.queued.push_back(std::move(q));
-    }
-    const bool sending = !c.queued.empty();
+    // Queued messages go in with the result, before the agent's next step,
+    // rather than after the turn: they were sent, and this is what they
+    // were waiting on.
+    const std::size_t going = c.queued.size();
     for (auto& q : c.queued) q.steer = true;
-    std::string what;
+    const std::string next = going > 1 ? "your " + std::to_string(going) + " queued messages go in now"
+                           : going == 1 ? "your queued message goes in now"
+                           : bgs.size() == 1 && bgs.front().agent ? "^D to go inside" : "^D to watch";
+    std::string which;
     if (bgs.size() == 1) {
         const auto& b = bgs.front();
-        what = b.agent
-            ? ui::background_label(*b.call) + " moved to the background \xc2\xb7 "
-              "its report arrives in the thread"
-            : "`" + ui::background_label(*b.call) + "` moved to the background \xc2\xb7 "
-              "the agent hears when it ends";
-    } else {
-        what = std::to_string(bgs.size()) + " jobs moved to the background \xc2\xb7 "
-               "the agent hears when each ends";
+        which = b.agent ? ui::background_label(*b.call) : "`" + ui::background_label(*b.call) + "`";
     }
-    if (sending) what += " \xc2\xb7 your message goes in now";
-    AGT_LOG(Ui, Info, "composer.background", "calls={} sending={}", ids.size(), sending ? 1 : 0);
+    AGT_LOG(Ui, Info, "composer.background", "calls={} sending={}", ids.size(), going);
     return Cmd::batch(cmd::detach_calls(std::move(ids)),
-                      set_status_toast(m, std::move(what), std::chrono::seconds{5}));
+                      set_status_toast(m, ui::moved_toast(bgs.size(), next, which),
+                                       std::chrono::seconds{5}));
 }
 
 } // namespace

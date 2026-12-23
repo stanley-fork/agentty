@@ -49,9 +49,9 @@ namespace {
     v = kOrder[(at + (back ? 2 : 1)) % 3];
     auto save = save_record(m);
     auto toast = set_status_toast(m,
-        v == "off"     ? "Background jobs: silent, the agent checks on them"
-      : v == "message" ? "Background jobs: a finished job posts a note"
-                       : "Background jobs: a finished job starts a turn");
+        v == "off"     ? "Background commands: silent, the agent checks on them"
+      : v == "message" ? "Background commands: a finished one posts a note"
+                       : "Background commands: a finished one starts a turn");
     return Cmd::batch(std::move(save), std::move(toast));
 }
 } // namespace

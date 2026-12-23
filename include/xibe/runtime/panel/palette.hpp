@@ -93,7 +93,7 @@ inline constexpr std::array kCommands = std::array{
     // ── Go (navigate) ───────────────────────────────────────────────────
     CommandDef{Command::OpenThreads,   "Open threads",       "Browse saved conversations", "Ctrl+J", Category::Navigate},
     CommandDef{Command::OpenPlan,      "Open plan",          "View task progress", "Ctrl+T", Category::Navigate},
-    CommandDef{Command::OpenAgents,    "Agents",             "Watch, message and stop background subagents and commands", "Ctrl+D", Category::Navigate},
+    CommandDef{Command::OpenAgents,    "Background",         "Subagents and commands at work: watch one, go inside, stop it", "Ctrl+D", Category::Navigate},
     CommandDef{Command::MoveToBackground, "Move to background", "Stop waiting on the running command or subagent; it keeps going and reports back", "Ctrl+B", Category::Navigate},
     CommandDef{Command::StopLoop,      "Stop looping",       "Let this turn finish, then don't send the /loop message again", "", Category::Navigate},
     CommandDef{Command::InspectToolOutputs, "Inspect tool outputs", "Read tool outputs — the running tool is the live top row", "Ctrl+O", Category::Navigate},

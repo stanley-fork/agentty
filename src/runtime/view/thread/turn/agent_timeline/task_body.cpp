@@ -211,16 +211,12 @@ bool task_body(const ToolUse& tc, maya::ToolBodyPreview::Config& out) {
     // #156: the call didn't wait for a report. Its output is written for the
     // model ("don't poll…"); the user gets what it means for them instead.
     if (!tc.is_failed()) {
+        // The card itself says where it went (background_departure).
+        if (raw.starts_with("Started sa-") || raw.starts_with("The user moved sa-")) return true;
         std::string said;
         // Past tense: the card is sealed into scrollback and must stay true
         // after the run ends.
-        if (raw.starts_with("Started sa-"))
-            said = "Started in the background; its report arrives in this "
-                   "thread. ^D to go inside it.";
-        else if (raw.starts_with("The user moved sa-"))
-            said = "Moved to the background; its report arrives in this "
-                   "thread. ^D to go inside it.";
-        else if (raw.starts_with("Sent to sa-"))
+        if (raw.starts_with("Sent to sa-"))
             said = "Delivered before its next step: " + safe_arg(tc.args, "prompt");
         else if (raw.starts_with("Stopping sa-"))
             said = "Asked to stop. What it found so far arrives as its report.";

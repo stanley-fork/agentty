@@ -1188,11 +1188,13 @@ Cmd tool_update(Model& m, msg::ToolMsg tm) {
                 const std::string name = who();
                 m.d.pending_bg_notices.push_back(std::move(b.notice));
                 if (user_stop) return set_status_toast(m, "Stopped " + name, std::chrono::seconds{3});
+                // The outcome first: the bar cuts from the right, and the
+                // card with the output follows at the agent's next step.
                 if (b.code.value_or(0) != 0)
-                    return set_status_toast(m, std::string{ui::mark::fail} + " " + name + " exited "
-                        + std::to_string(*b.code) + " \xc2\xb7 ctrl+d shows its output",
+                    return set_status_toast(m, std::string{ui::mark::fail} + " exit "
+                        + std::to_string(*b.code) + " in the background \xc2\xb7 ^D \xc2\xb7 " + name,
                         std::chrono::seconds{8});
-                return set_status_toast(m, std::string{ui::mark::ok} + " " + name + " finished",
+                return set_status_toast(m, std::string{ui::mark::ok} + " finished in the background \xc2\xb7 " + name,
                                         std::chrono::seconds{5});
             }
             Cmd said = Cmd::none();

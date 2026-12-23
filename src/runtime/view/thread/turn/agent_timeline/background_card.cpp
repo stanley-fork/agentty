@@ -16,7 +16,8 @@ namespace {
 using tools::bg_notice::Notice;
 }
 
-std::vector<ToolUse> background_cards(const std::vector<Notice>& notices, std::string_view owner) {
+std::vector<ToolUse> background_cards(const std::vector<Notice>& notices, std::string_view owner,
+                                      std::string_view when) {
     std::vector<ToolUse> out;
     out.reserve(notices.size());
     for (const auto& n : notices) {
@@ -32,6 +33,8 @@ std::vector<ToolUse> background_cards(const std::vector<Notice>& notices, std::s
             tc.args = nlohmann::json{{"command", n.what}, {"stopped", stopped}};
             if (n.code) tc.args["code"] = *n.code;
         }
+        tc.args["origin"] = {{"headline", background_label({n})}, {"id", n.id},
+                             {"when", when}, {"told", n.told}};
         // Only the difference is read; a zero start means "never ran".
         const std::chrono::steady_clock::time_point from{std::chrono::seconds{1}};
         const auto to = from + std::chrono::duration_cast<std::chrono::steady_clock::duration>(
@@ -48,7 +51,28 @@ std::vector<ToolUse> background_cards_landed(const ToolUse& tc) {
     return background_cards(tools::bg_notice::parse_prefix(tc.output()).notices, tc.id.value);
 }
 
+maya::AgentTimelineOrigin background_origin(const ToolUse& tc) {
+    maya::AgentTimelineOrigin o;
+    if (!tc.args.is_object()) return o;
+    const auto it = tc.args.find("origin");
+    if (it == tc.args.end() || !it->is_object() || !tc.id.value.contains("#bg")) return o;
+    o.headline = safe_arg(*it, "headline");
+    o.facts    = safe_arg(*it, "id");
+    if (const auto when = safe_arg(*it, "when"); !when.empty())
+        o.facts += (o.facts.empty() ? "" : ui::mark::sep) + when;
+    const std::string told = safe_arg(*it, "told");
+    for (std::size_t at = 0; at < told.size();) {
+        const auto nl = std::min(told.find('\n', at), told.size());
+        if (nl > at) o.notes.push_back(told.substr(at, nl - at));
+        at = nl + 1;
+    }
+    return o;
+}
+
 std::string background_label(const std::vector<Notice>& notices) {
+    if (notices.size() == 1 && notices[0].agent)
+        return notices[0].end == Notice::End::Finished ? "Agent finished"
+             : notices[0].end == Notice::End::Stopped  ? "Agent stopped" : "Agent failed";
     std::size_t agents = 0, failed = 0, stopped = 0;
     for (const auto& n : notices) {
         agents  += n.agent;
@@ -56,7 +80,7 @@ std::string background_label(const std::vector<Notice>& notices) {
         stopped += !n.agent && n.end == Notice::End::Stopped;
     }
     const std::size_t n = notices.size(), jobs = n - agents;
-    if (jobs == 0) return n == 1 ? "Agent report" : std::to_string(n) + " agent reports";
+    if (jobs == 0) return std::to_string(n) + " agents finished";
     if (agents > 0) return "Background work finished";
     if (n == 1) return failed ? "Command failed" : stopped ? "Command stopped" : "Command finished";
     std::string out = std::to_string(n) + " commands finished";
@@ -75,6 +99,21 @@ std::size_t shell_note(std::string_view out) {
     return std::string_view::npos;
 }
 constexpr std::string_view kStarted = "\nStatus: running. Poll with process_poll ";
+
+// The shell call's own time limit, as a person says it: "45s", "2m",
+// "1m 30s". Empty when the call set none.
+std::string time_limit(const ToolUse& tc) {
+    if (!tc.args.is_object()) return {};
+    double s = 0;
+    if (const auto it = tc.args.find("timeout_ms"); it != tc.args.end() && it->is_number())
+        s = it->get<double>() / 1000.0;
+    else if (const auto it2 = tc.args.find("timeout"); it2 != tc.args.end() && it2->is_number())
+        s = it2->get<double>();
+    if (s <= 0) return {};
+    const long n = std::max(1L, static_cast<long>(s + 0.5));
+    if (n < 60) return std::to_string(n) + "s";
+    return std::to_string(n / 60) + "m" + (n % 60 ? " " + std::to_string(n % 60) + "s" : "");
+}
 }  // namespace
 
 bool went_to_background(const ToolUse& tc) {
@@ -85,6 +124,50 @@ bool went_to_background(const ToolUse& tc) {
     if (n == "shell") return shell_note(out) != std::string_view::npos;
     if (n == "task")  return out.starts_with("Started sa-") || out.starts_with("The user moved sa-");
     return out.starts_with("Started proc-") && out.contains(kStarted);
+}
+
+std::string background_departure(const ToolUse& tc) {
+    if (!went_to_background(tc)) return {};
+    const std::string_view out = card_output(tc);
+    const bool agent = tc.name.value == "task";
+    // The id follows a fixed phrase in each tool's reply.
+    std::size_t at = 0;
+    std::string_view before = "Started ";
+    if (tc.name.value == "shell") {
+        at     = shell_note(out);
+        before = "background session ";
+    }
+    const bool moved = out.substr(at).starts_with("\n\n[the user moved") || out.starts_with("The user moved ");
+    if (agent && moved) before = "The user moved ";
+    std::string id;
+    if (const auto p = out.find(before, at); p != std::string_view::npos) {
+        const auto rest = out.substr(p + before.size());
+        id = std::string{rest.substr(0, rest.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789-"))};
+    }
+    // Why it left, then where it is. Each of the three ways in says its own
+    // cause, in the past tense: the card is sealed into scrollback and
+    // outlives the work. What happens when the work ends is said where it
+    // is watched (^D), not on every card. Short: one row at 80 columns.
+    std::string s;
+    if (moved) {
+        s = "You moved it to the background";
+    } else if (tc.name.value == "shell") {
+        // "… proc-1 after 12s. Don't start it again": how long it really waited.
+        std::string limit;
+        if (const auto p = out.find(" after ", at); p != std::string_view::npos) {
+            const auto rest = out.substr(p + 7);
+            const auto end  = rest.find_first_of(".]\n");
+            if (end != std::string_view::npos && end > 0 && end <= 12) limit = std::string{rest.substr(0, end)};
+        }
+        if (limit.empty()) limit = time_limit(tc);
+        s = (limit.empty() ? std::string{"Not done in time"} : "Not done after " + limit)
+          + " \xc2\xb7 in the background";
+    } else {
+        s = "Started in the background";
+    }
+    if (!id.empty()) s += " as " + id;
+    s += agent ? " \xc2\xb7 ^D to go inside" : " \xc2\xb7 ^D to watch";
+    return s;
 }
 
 std::string output_before_background(const ToolUse& tc) {

@@ -1,23 +1,25 @@
-// agents.cpp — the Agents panel (^D, #156).
+// agents.cpp — the Background panel (^D, #156).
 //
-// The switcher for subagents, the way ^J is for threads: every agent this
-// session started, as a tree (an agent's own subagents under it), what the
-// selected one is doing right now, and Enter to go inside it. Inside, the
-// screen is its conversation, drawn by the main transcript code, and the
-// composer talks to it.
+// Everything that works beside the conversation, in one list grouped by what
+// you can do about it: what the turn is waiting on, what runs in the
+// background, what has ended. Subagents (a tree: an agent's own subagents
+// under it) and commands ("$ …") share the groups. Under the list, what the
+// selected one is doing right now; Enter goes inside an agent, where the
+// screen is its conversation and the composer talks to it.
 //
-//   ╭─────────────── Agents · 2 running ────────────────╮
-//   │  RUNNING                                          │
-//   │ ▌⠋ explorer   map the auth flow      ↗ 2m 13s     │
-//   │  ⠋ └ reviewer check the parser            41s     │
+//   ╭───────────── Background · 3 running ──────────────╮
+//   │  THE TURN IS WAITING ON                           │
+//   │ ▌⠋ coder      fix the login test          41s     │
+//   │  RUNNING IN THE BACKGROUND                        │
+//   │  ⠋ explorer   map the auth flow        2m 13s     │
+//   │  ⠋ $ npm run dev   ready on :5173         12m     │
 //   │  FINISHED                                         │
-//   │  ✓ coder      fix the login test  done · 3m ago   │
+//   │  ✗ $ npm test   exit 1   FAIL login    3m ago     │
 //   │ ───────────────────────────────────────────────── │
-//   │  map the auth flow                                │
-//   │  explorer · sonnet · turn 7/64 · 14 tools         │
+//   │  fix the login test                               │
+//   │  Agent sa-1a2b · coder · sonnet · turn 7/64       │
 //   │  ✓ Read   src/auth/login.cpp              180ms   │
-//   │     ┊ The login flow starts in handle_login() …   │
-//   │  Enter go inside · ↑↓ agent · b bg · x stop · Esc │
+//   │  Enter go inside · ↑↓ select · b bg · x stop · Esc│
 //   ╰───────────────────────────────────────────────────╯
 //
 // The rows are the registry snapshot on the Model (AgentsChanged); nothing
@@ -195,12 +197,12 @@ Panel::Item agent_row(const Info& a, std::chrono::steady_clock::time_point now,
     for (int i = 0; i < static_cast<int>(a.agent_type.size()); ++i)
         row.highlight.push_back(static_cast<int>(indent.size()) + i);
     row.highlight_fg  = role_brand_alt;
-    row.leading_style = a.state == State::Running ? fg_of(fg) : fg_of(text_secondary);
+    row.leading_style = fg_of(fg);
 
     // Most telling first: the cell is cut from the right when space runs out.
+    // Which group it sits in says whether the turn waits on it.
     std::string tail;
     if (a.state == State::Running) {
-        if (a.background) tail += std::string{mark::external} + " ";
         tail += elapsed(now - a.started);
         if (const auto n = unread(a); n > 0)
             tail += " \xc2\xb7 " + std::to_string(n) + " queued";
@@ -208,7 +210,7 @@ Panel::Item agent_row(const Info& a, std::chrono::steady_clock::time_point now,
         tail += std::string{tools::agent_jobs::state_name(a.state)} + " \xc2\xb7 " + ago(a.ended, now);
     }
     row.trailing       = std::move(tail);
-    row.trailing_style = a.state == State::Running && a.background ? fg_of(info) : fg_dim(muted);
+    row.trailing_style = fg_dim(muted);
     return row;
 }
 
@@ -217,7 +219,7 @@ Panel::Item agent_row(const Info& a, std::chrono::steady_clock::time_point now,
 void agent_detail(std::vector<Element>& out, const Info& a, std::chrono::steady_clock::time_point now) {
     const Feed f = parse_feed(a.feed);
     out.push_back(pane::Lede{a.title});
-    std::string facts = a.agent_type;
+    std::string facts = "Agent " + a.id + " \xc2\xb7 " + a.agent_type;   // the id its cards carry
     if (!a.model.empty()) facts += " \xc2\xb7 " + a.model;
     if (a.state == State::Running && !f.turn_tools.empty()) facts += " \xc2\xb7 " + f.turn_tools;
     out.push_back(pane::Note{std::move(facts)});
@@ -253,6 +255,9 @@ void agent_detail(std::vector<Element>& out, const Info& a, std::chrono::steady_
         // What it has written, on the rail its calls' output uses.
         for (const auto& line : f.said)
             out.push_back(pane::ChildOutput{.text = line});
+        // What happens next, said where the question is asked.
+        if (a.background && a.parent.empty())
+            out.push_back(pane::Help{"The conversation carries on. Its report is posted in the thread when it finishes."});
     } else {
         const auto took = elapsed(a.ended - a.started);
         using K = pane::Status::Kind;
@@ -299,7 +304,8 @@ std::string job_outcome(const pa::Job& j) {
     return j.code ? "exit " + std::to_string(*j.code) : std::string{"ended"};
 }
 
-// The name in full ink, then what it last printed, dim: every job's state
+// "$" says it is a command, then the name in full ink, how it ended in that
+// outcome's colour, then what it last printed, dim: every command's state
 // readable without selecting it.
 Panel::Item job_row(const pa::Job& j, const std::vector<std::string>& log,
                     std::chrono::steady_clock::time_point now) {
@@ -307,13 +313,20 @@ Panel::Item job_row(const pa::Job& j, const std::vector<std::string>& log,
     row.badge = j.running ? spinner() : j.stopped() ? std::string{mark::stop}
               : j.failed() ? std::string{mark::fail} : std::string{mark::ok};
     row.badge_style = fg_bold(j.running ? info : j.stopped() ? muted : j.failed() ? danger : success);
-    const std::string name = pa::short_name(j, 36);
-    row.leading = name;
-    if (j.running && !log.empty()) row.leading += "   " + one_line(log.back());
+    const auto add = [&](const std::string& s, maya::Style st) {
+        const std::size_t from = row.leading.size();
+        row.leading += s;
+        row.spans.push_back({from, row.leading.size(), st});
+    };
+    add("$ ", fg_dim(muted));
+    add(pa::short_name(j, static_cast<std::size_t>(std::clamp(panel_terminal_cols() / 2 - 10, 22, 70))),
+        fg_of(fg));
+    if (!j.running)
+        add("   " + job_outcome(j), fg_of(j.stopped() ? muted : j.failed() ? danger : success));
+    const auto last = !log.empty() ? log : tools::bg_jobs::last_lines(j.tail, 1);
+    if (!last.empty()) add("   " + one_line(last.back()), fg_dim(muted));
     row.leading_style = fg_dim(muted);
-    for (int i = 0; i < static_cast<int>(name.size()); ++i) row.highlight.push_back(i);
-    row.highlight_fg = j.running ? fg : text_secondary;
-    row.trailing = j.running ? elapsed(now - j.started) : job_outcome(j) + " \xc2\xb7 " + ago(j.ended, now);
+    row.trailing = j.running ? elapsed(now - j.started) : ago(j.ended, now);
     row.trailing_style = fg_dim(muted);
     return row;
 }
@@ -325,7 +338,7 @@ void job_detail(std::vector<Element>& out, const Model& m, const pa::Job& j,
     const std::string full = one_line(j.command);
     out.push_back(pane::Lede{name});
     if (full != name) out.push_back(pane::Note{"$ " + full});
-    std::string facts = j.id;
+    std::string facts = "Command " + j.id;
     if (!j.reader.empty()) facts += " \xc2\xb7 started by a subagent";
     else if (!j.conversation.empty() && j.conversation != m.d.current.id.value)
         facts += " \xc2\xb7 started in another thread";
@@ -350,6 +363,21 @@ void job_detail(std::vector<Element>& out, const Model& m, const pa::Job& j,
     if (lines.empty())
         out.push_back(pane::Note{j.running ? "No output yet." : "It printed nothing."});
     if (!j.log.empty() && (expanded || !j.running)) out.push_back(pane::Help{"Full output: " + j.log});
+    // What happens next, said where the question is asked.
+    if (j.running && j.reader.empty()
+        && (j.conversation.empty() || j.conversation == m.d.current.id.value))
+        out.push_back(pane::Help{m.d.persisted.background_notify == "off"
+            ? "The conversation carries on. The agent checks on it itself (Settings: Background commands)."
+            : "The conversation carries on. Its result is posted in the thread when it ends."});
+}
+
+std::string_view section_title(pa::Section s) {
+    switch (s) {
+        case pa::Section::Waiting:  return "The turn is waiting on";
+        case pa::Section::Running:  return "Running in the background";
+        case pa::Section::Finished: return "Finished";
+    }
+    return {};
 }
 
 }  // namespace
@@ -358,59 +386,58 @@ Element agents_panel(const Model& m) {
     const auto* p = m.ui.panel.get<pn::Agents>();
     if (!p) return maya::Panel::empty();
     const auto now  = maya::anim_now();
-    const auto rows = pa::ordered(m.d.agents);
+    const auto rows = pa::layout(m.d.agents, m.d.jobs);
     const std::size_t running = pa::running(m.d.agents, /*background_only=*/false);
     const Info* sel = pa::find(m.d.agents, p->selected);
-    const auto jobs = pa::ordered_jobs(m.d.jobs);
     const std::size_t running_jobs = pa::running_jobs(m.d.jobs);
     const pa::Job* job = sel ? nullptr : pa::find_job(m.d.jobs, p->selected);
 
     Panel::Config cfg;
     cfg.header_rule = false;
-    // "Agents" while there are only agents; both kinds share the wider name.
-    cfg.title = jobs.empty() && !rows.empty() ? " Agents " : " Background ";
+    // One name for the one place, whatever is in it.
+    cfg.title = " Background ";
     if (const auto n = running + running_jobs; n > 0)
         cfg.title += "\xc2\xb7 " + std::to_string(n) + " running ";
-    cfg.accent    = role_brand_alt;
+    cfg.accent    = role_background;
     cfg.min_width = kPanelWide;
     cfg.scroll    = nullptr;
 
-    if (rows.empty() && jobs.empty()) {
+    if (rows.empty()) {
         cfg.prebuilt.push_back(pane::Empty{
             "Nothing is running in the background.",
-            "Ask for work \"in the background\", or press ctrl+b while a command holds up the turn."});
+            "Commands and subagents that keep going while you and the agent carry on show up here. "
+            "Ask for work \"in the background\", or press ctrl+b while one holds up the turn."});
         cfg.viewport_h = 2;
     } else {
         std::size_t type_w = 0;
-        for (const auto* a : rows)
-            type_w = std::max(type_w, a->agent_type.size()
-                                      + 3 * static_cast<std::size_t>(pa::depth(m.d.agents, *a)));
-        bool in_finished = false;
-        if (!rows.empty() && rows.front()->state == State::Running)
-            cfg.items.push_back(section_header(SectionHeader{"Running", info}));
-        for (const auto* a : rows) {
-            if (a->state != State::Running && !in_finished && pa::depth(m.d.agents, *a) == 0) {
-                cfg.items.push_back(section_header(SectionHeader{"Finished", muted}));
-                in_finished = true;
-            }
-            if (sel == a) cfg.selected = static_cast<int>(cfg.items.size());
-            auto row = agent_row(*a, now, type_w, pa::depth(m.d.agents, *a));
-            // The one you are inside right now.
-            row.active = m.ui.agent_view && m.ui.agent_view->id == a->id;
-            cfg.items.push_back(std::move(row));
-        }
-        if (!jobs.empty())
-            cfg.items.push_back(section_header(SectionHeader{"Commands", running_jobs > 0 ? info : muted}));
+        for (const auto& r : rows)
+            if (r.agent)
+                type_w = std::max(type_w, r.agent->agent_type.size() + 3 * static_cast<std::size_t>(r.depth));
         static const std::vector<std::string> kNoLog;
         const auto log_of = [&](const pa::Job& j) -> const std::vector<std::string>& {
             const auto it = p->logs.find(j.id);
             return it != p->logs.end() ? it->second : kNoLog;
         };
-        for (const auto* j : jobs) {
-            if (job == j) cfg.selected = static_cast<int>(cfg.items.size());
-            cfg.items.push_back(job_row(*j, log_of(*j), now));
+        const pa::Row* prev = nullptr;
+        for (const auto& r : rows) {
+            if (!prev || prev->section != r.section)
+                cfg.items.push_back(section_header(SectionHeader{
+                    std::string{section_title(r.section)},
+                    r.section == pa::Section::Waiting ? warn
+                    : r.section == pa::Section::Running ? role_background : muted}));
+            prev = &r;
+            if ((r.agent && sel == r.agent) || (r.job && job == r.job))
+                cfg.selected = static_cast<int>(cfg.items.size());
+            if (r.agent) {
+                auto row = agent_row(*r.agent, now, type_w, r.depth);
+                // The one you are inside right now.
+                row.active = m.ui.agent_view && m.ui.agent_view->id == r.agent->id;
+                cfg.items.push_back(std::move(row));
+            } else {
+                cfg.items.push_back(job_row(*r.job, log_of(*r.job), now));
+            }
         }
-        cfg.viewport_h = std::min(static_cast<int>(cfg.items.size()), 9);
+        cfg.viewport_h = std::min(static_cast<int>(cfg.items.size()), 10);
     }
     // The spinners and the elapsed clocks move on their own.
     if (running + running_jobs > 0) maya::anim::keep_animating_after(100);
@@ -434,8 +461,7 @@ Element agents_panel(const Model& m) {
     std::vector<Hint> keys;
     if (sel) keys.push_back({"Enter", "go inside", 5, role_brand_alt});
     if (job) keys.push_back({"Enter", p->expanded ? "less output" : "more output", 5, role_brand_alt});
-    if (rows.size() + jobs.size() > 1)
-        keys.push_back({mark::updown, jobs.empty() ? "agent" : "select", 4});
+    if (rows.size() > 1) keys.push_back({mark::updown, "select", 4});
     if (live && sel && !sel->background) keys.push_back({"b", "background", 4, info});
     if (live) keys.push_back({"x", p->confirm_stop ? "confirm stop" : "stop", 3, danger});
     keys.push_back({"Esc", "close", 4});

@@ -14,6 +14,7 @@
 #include <maya/core/overload.hpp>
 
 #include "xibe/runtime/app/cmd_factory.hpp"
+#include "xibe/runtime/backgroundable.hpp"
 #include "xibe/runtime/panel/agents.hpp"
 #include "xibe/runtime/view/helpers.hpp"
 
@@ -115,12 +116,19 @@ Cmd agents_update(Model& m, msg::AgentsMsg am) {
             auto* p = m.ui.panel.get<pn::Agents>();
             if (!p) return Cmd::none();
             p->confirm_stop = false;
+            // Every row answers, so the key never looks dead.
+            if (const auto* j = pa::find_job(m.d.jobs, p->selected))
+                return set_status_toast(m, "`" + pa::short_name(*j, 36) + "` "
+                    + (j->running ? "is already in the background" : "has finished \xc2\xb7 nothing to move"));
             const auto* a = pa::find(m.d.agents, p->selected);
-            if (!a || a->state != pa::State::Running) return Cmd::none();
+            if (!a) return Cmd::none();
+            if (a->state != pa::State::Running)
+                return set_status_toast(m, a->agent_type + " has finished \xc2\xb7 nothing to move");
             if (a->background) return set_status_toast(m, a->agent_type + " is already in the background");
             return Cmd::batch(cmd::agent_to_background(a->id),
-                              set_status_toast(m, a->agent_type
-                                  + " moved to the background; its report will arrive in the thread"));
+                              set_status_toast(m, ui::moved_toast(1, "its report arrives when it's done",
+                                                                  a->agent_type),
+                                               std::chrono::seconds{5}));
         },
         [&](AgentsChanged& e) -> Cmd {
             m.d.agents = std::move(e.agents);

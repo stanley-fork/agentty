@@ -285,7 +285,7 @@ maya::Composer::Config composer_config(const Model& m) {
     // for the card.
     //
     // A shell or subagent holding the turn up (#167) outranks that: Ctrl+B
-    // both frees the turn AND sends what's queued, so it is the one key
+    // frees the turn, which also lets in what's queued, so it is the one key
     // worth naming. Only after a few seconds -- a quick command shouldn't
     // make the box flicker -- and it names what is running and for how
     // long, so the choice is made with the facts in view.
@@ -297,15 +297,16 @@ maya::Composer::Config composer_config(const Model& m) {
         const auto& b = bgs.front();
         const auto elapsed = tools::agent_jobs::format_elapsed(maya::anim_now() - b.since);
         const std::string who = bgs.size() > 1
-            ? std::to_string(bgs.size()) + " jobs running"
+            ? std::to_string(bgs.size()) + " running"
             : b.agent ? ui::background_label(*b.call) + " working " + elapsed
                       : "`" + ui::background_label(*b.call) + "` running " + elapsed;
         const std::string it = bgs.size() > 1 ? "them" : "it";
         cfg.placeholder_text = m.ui.composer.queued.empty()
             ? who + " " + ui::mark::dot + " ctrl+b to background " + it + " " + ui::mark::dash
               + " type to queue" + ui::mark::ellipsis
-            : who + " " + ui::mark::dot + " ctrl+b to background " + it
-              + " and send your message now" + ui::mark::ellipsis;
+            : who + " " + ui::mark::dot + " ctrl+b to background " + it + " and send your "
+              + (m.ui.composer.queued.size() > 1 ? "messages" : "message") + " now"
+              + ui::mark::ellipsis;
     }
     else if (m.s.active() && !m.ui.composer.queued.empty()
              && cfg.state != maya::Composer::State::AwaitingPermission
@@ -328,10 +329,14 @@ maya::Composer::Config composer_config(const Model& m) {
     cfg.warn_color      = warn;
     cfg.highlight_color = highlight;
     cfg.queued          = m.ui.agent_view ? 0 : m.ui.composer.queued.size();
-    // Subagents at work (#156): "◆ explorer · 1m 12s", "◆ 2 agents · 3m
-    // 05s", the door to ^D. The clock is the longest-running one and ticks
-    // every second, so a run that is quiet (a long build, a slow model) still
-    // shows it is alive. Amber while one holds a message it hasn't read yet.
+    // Work beside the conversation, and the door to it (^D): "↗ explorer 1m
+    // 12s · npm run dev 12m ^D". The agents' clock is the longest-running one
+    // and ticks every second, so a run that is quiet (a long build, a slow
+    // model) still shows it is alive. Amber while one holds a message it
+    // hasn't read yet. The mark is the cards' own: ↗ once anything is in the
+    // background, ◆ while the only work is an agent the turn is waiting on.
+    const bool any_background = ui::panel::agents::running(m.d.agents, /*background_only=*/true) > 0
+                             || ui::panel::agents::running_jobs(m.d.jobs) > 0;
     if (const auto n = ui::panel::agents::running(m.d.agents, /*background_only=*/false); n > 0) {
         bool queued_note = false;
         const tools::agent_jobs::Info* longest = nullptr;
@@ -342,9 +347,9 @@ maya::Composer::Config composer_config(const Model& m) {
             }
         cfg.agents = n == 1 ? longest->agent_type : std::to_string(n) + " agents";
         if (longest)
-            cfg.agents += ui::mark::sep + tools::agent_jobs::format_elapsed(
+            cfg.agents += " " + tools::agent_jobs::format_elapsed(
                               maya::anim_now() - longest->started);
-        cfg.agents_color = queued_note ? warn : role_brand_alt;
+        cfg.agents_color = queued_note ? warn : any_background ? role_background : role_brand_alt;
     }
     // Commands in the background (a dev server, a long build) share the chip,
     // by name: "npm run dev 12m". The room is what the row's other parts (key
@@ -353,11 +358,15 @@ maya::Composer::Config composer_config(const Model& m) {
     if (ui::panel::agents::running_jobs(m.d.jobs) > 0) {
         const int cols = maya::have_render_context() ? maya::available_width() : 80;
         const std::size_t taken = cfg.agents.size();
-        const std::size_t room  = static_cast<std::size_t>(std::clamp(cols - 52, 10, 64));
-        if (cfg.agents.empty()) cfg.agents_color = role_brand_alt;
+        const std::size_t room  = static_cast<std::size_t>(std::clamp(cols - 56, 10, 60));
+        if (cfg.agents.empty()) cfg.agents_color = role_background;
         else cfg.agents += ui::mark::sep;
         cfg.agents += ui::panel::agents::jobs_chip(m.d.jobs, maya::anim_now(),
                                                    room > taken + 8 ? room - taken : 8);
+    }
+    if (!cfg.agents.empty()) {
+        if (any_background) cfg.agents_glyph = ui::mark::external;
+        cfg.agents_key = "^D";
     }
     // LOOP (/loop): armed → ⟳ chip + tinted border. `looping()` (not the raw
     // flag) so an armed-but-empty payload can't paint a loop that will
@@ -423,14 +432,15 @@ maya::Composer::Config composer_config(const Model& m) {
     // carries the long form, which is where someone asking "what happened
     // to my message" is already looking.
     else if (m.s.active() && !m.ui.composer.text.empty() && !m.ui.agent_view) {
-        // A shell or subagent holds the turn up (#167): Enter would wait for
-        // it, ^B moves it aside and sends this now. Both, in as few words.
+        // A shell or subagent holds the turn up (#167): Enter queues behind
+        // it, and ^B then moves it aside, which lets the message in. ^B
+        // alone never sends the box. Both steps, in as few words.
         const bool can_bg = !m.d.pending_question && !ui::backgroundable(m).empty();
         cfg.status = model_badge_config(m, m.d.pending_question
                                                ? std::string{"  "} + ui::mark::enter + " answers the question"
                                                : can_bg
                                                ? std::string{"  "} + ui::mark::enter + " queues "
-                                                 + ui::mark::dot + " ctrl+b sends now"
+                                                 + ui::mark::dot + " then ctrl+b sends it now"
                                                : std::string{"  "} + ui::mark::enter + " queues");
     }
     // Inside a subagent (#156) the slot says who you are talking to, and
@@ -451,7 +461,10 @@ maya::Composer::Config composer_config(const Model& m) {
             {std::string{ui::mark::diamond} + " ", ui::pane::Words::Lead},
             {crumb, ui::pane::Words::Value}};
         if (!title.empty()) parts.push_back({" \xc2\xb7 " + title, ui::pane::Words::Plain});
-        parts.push_back({"   esc back", ui::pane::Words::Plain});
+        // Something is waiting on this one: the key that frees it.
+        parts.push_back({ui::viewed_attached(m) ? "   ctrl+b background \xc2\xb7 esc back"
+                                                : "   esc back",
+                         ui::pane::Words::Plain});
         cfg.status   = ui::pane::Words{std::move(parts)};
         cfg.progress = {};
     }

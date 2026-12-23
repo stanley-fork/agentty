@@ -570,6 +570,8 @@ maya::AgentTimeline::Config agent_timeline_config(std::span<const ToolUse> tool_
             // outcome types out live instead of landing in one go.
             .trailer         = tc.name.value == "task" ? task_trailer(tc)
                                                        : std::vector<std::string>{},
+            .origin          = background_origin(tc),
+            .departure       = background_departure(tc),
         });
     }
 
@@ -590,6 +592,8 @@ maya::AgentTimeline::Config agent_timeline_config(std::span<const ToolUse> tool_
             if (tc.is_rejected()) ++rejected;
         }
         const bool all_done = (done == total);
+        // Every call left for the background: how long they waited says nothing.
+        const bool all_left = all_done && std::ranges::all_of(tool_calls, went_to_background);
         std::string agent_turn;   // "turn 7/80" while one subagent runs
         maya::AgentTimelineFooter f;
         if (all_done) {
@@ -609,10 +613,10 @@ maya::AgentTimeline::Config agent_timeline_config(std::span<const ToolUse> tool_
                 f.glyph = ui::mark::blocked;           // ⊘
                 f.text  = "cancelled";
                 f.color = muted;
-            } else if (std::ranges::all_of(tool_calls, went_to_background)) {
+            } else if (all_left) {
                 f.glyph = ui::mark::external;
                 f.text  = "in background";
-                f.color = info;
+                f.color = role_background;
             }
         } else {
             // The ONLY animated bytes in a live panel. Seam-safe because the
@@ -666,7 +670,7 @@ maya::AgentTimeline::Config agent_timeline_config(std::span<const ToolUse> tool_
         f.summary = std::to_string(done) + "/" + std::to_string(total)
                   + (total == 1 ? " action" : " actions")
                   + (agent_turn.empty() ? std::string{} : ui::mark::sep + agent_turn)
-                  + "   " + format_duration_compact(total_elapsed);
+                  + (all_left ? std::string{} : "   " + format_duration_compact(total_elapsed));
         cfg.footer = std::move(f);
     }
 
@@ -724,6 +728,14 @@ maya::AgentTimeline::Config agent_timeline_config(std::span<const ToolUse> tool_
 
     cfg.title        = std::move(title);
     cfg.title_end    = std::move(title_end);
+    // Only work that came back: the agent took no action here, and each card
+    // says how it ended. Never live, so nothing above can change later.
+    if (total > 0 && std::ranges::none_of(tool_calls, [](const ToolUse& tc) {
+            return background_origin(tc).empty(); })) {
+        cfg.title = " B A C K G R O U N D ";
+        cfg.stats.clear();
+        cfg.footer.reset();
+    }
     // Border color is part of EVERY panel row's bytes (left/right border
     // cells + the title row), so it falls under the same lifecycle-
     // stability rule as the title: the live→settled flip used to swap

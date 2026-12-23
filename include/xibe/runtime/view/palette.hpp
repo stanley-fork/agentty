@@ -47,6 +47,7 @@ inline constexpr maya::Color code_text = ink::code_text;
 inline constexpr maya::Color role_brand     = ink::brand;
 inline constexpr maya::Color role_brand_alt = ink::brand_alt;
 inline constexpr maya::Color role_info      = ink::role_info;
+inline constexpr maya::Color role_background = ink::away;
 
 // ── weight, by role ──
 [[nodiscard]] inline maya::Style fg_of(maya::Color c)     { return tone::plain(c); }
