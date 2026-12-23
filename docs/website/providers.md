@@ -234,7 +234,7 @@ These hosted gateways work through the custom-host path as is. Type the spec int
 
 | Endpoint | Spec | Key | Example model |
 |---|---|---|---|
-| [Requesty](https://docs.requesty.ai) | `https://router.requesty.ai/v1` (EU: `https://router.eu.requesty.ai/v1`) | [app.requesty.ai/api-keys](https://app.requesty.ai/api-keys) | `openai/gpt-4o-mini` |
+| [Requesty](https://docs.requesty.ai) | `https://router.requesty.ai/v1` (EU: `https://router.eu.requesty.ai/v1`) | [app.requesty.ai](https://app.requesty.ai) | `openai/gpt-4o-mini` |
 
 ```bash
 xibe --provider https://router.requesty.ai/v1 -k <key> -m openai/gpt-4o-mini
@@ -287,4 +287,4 @@ A model on a server you run (loopback or your LAN, over plain HTTP) gets a short
 
 The main turn, [subagents](/docs/subagents) and [`xibe run`](/docs/cli#xibe-run) all get the same prompt. Even so, a small model (around 20B parameters or less) can still give up on a very large request, such as a long spec it must implement in full. Split the request into smaller steps, or use a bigger model.
 
-Local models also get the [lean tool profile](/docs/tools#tool-profiles-small-and-local-models).
+Local models also get the [lean tool profile](/docs/tools#tool-profiles-what-rides-every-request).

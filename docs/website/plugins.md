@@ -19,7 +19,7 @@ xibe reads **both** files and uses the servers from each. If both have a server 
 - `~/.xibe/mcp.json` — **user** scope: your servers, on every project.
 - `<project>/.xibe/mcp.json` — **project** scope: committed with the repo, shared with your team.
 
-Set `$XIBE_MCP_CONFIG` to a file path to use that file instead of both. A project `mcp.json` can come with a cloned repo, so its servers that run commands need your approval first. See [Trust](#config-scope).
+Set `$XIBE_MCP_CONFIG` to a file path to use that file instead of both. A project `mcp.json` can come with a cloned repo, so its servers that run commands need your approval first. See [Trust](#trust).
 
 :::note
 If you have no `mcp.json`, plugins cost nothing at startup. xibe checks for the file and moves on.

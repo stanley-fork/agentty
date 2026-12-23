@@ -18,7 +18,7 @@ preferences, use [settings](/docs/configuration) ([[Ctrl+S]]) instead.
 |----------|--------------|
 | `XIBE_HOME` | Moves all xibe state. Default `~/.xibe`. |
 | `XIBE_LOG` | Sets how much goes to the log, e.g. `debug` or `warn,wire=trace`. |
-| `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, ... | Provider API keys. See [Providers & models](#providers--models). |
+| `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, ... | Provider API keys. See [Providers & models](#providers-models). |
 | `XIBE_OLLAMA_HOST` | Where your Ollama server is. Default `http://localhost:11434`. |
 | `XIBE_POOL_IDLE_TTL` | Lower it if answers fail with `h2 socket hangup`. |
 | `XIBE_CODEX_CLIENT_VERSION` | Set a newer version if the ChatGPT model list is empty. |
@@ -139,7 +139,7 @@ by meaning turns on by itself. `xibe diagnostics` shows what is in use.
 | `XIBE_MCP_ALLOW_PROJECT` | Allow a project-local `.xibe/mcp.json` to add servers. Off by default — a repo you clone should not silently gain tool servers. |
 | `XIBE_MCP_TIMEOUT_MS` · `XIBE_MCP_CONNECT_TIMEOUT_MS` | Per-call and initial-connect timeouts for MCP servers. |
 | `XIBE_MCP_TOOL_BUDGET` | Most tools (built-in plus plugin) one request loads. Past it, plugin tools load on demand through `tool_search`; none are hidden. Default is the provider's limit: 128 on OpenAI-style providers, none on Anthropic. `0` removes the cap; bad values keep the default. |
-| `XIBE_TOOL_PROFILE` | `lean`, `full` or `auto`: which built-in tools ride every request, for this run only. Overrides Settings → Tool profile. See [Tool profiles](/docs/tools#tool-profiles-small-and-local-models). |
+| `XIBE_TOOL_PROFILE` | `lean`, `full` or `auto`: which built-in tools ride every request, for this run only. Overrides Settings → Tool profile. See [Tool profiles](/docs/tools#tool-profiles-what-rides-every-request). |
 | `XIBE_PREFILL_PROFILE` | `none`, `chat`, `draft`, `refine`, `build`, `local` or `xibe`: what each TUI turn sends before your prompt, for this run only. Never saved; Settings → Prefill is locked while it is set. Any other value pins nothing: the saved profile applies, and the Prefill pane names the bad value. |
 | `XIBE_MCP_CLIENT_ID` | OAuth client id for MCP servers that require one. |
 | `XIBE_SUBAGENT_MAX_SECONDS` | Time limit in seconds for one `task` subagent run. Default 900 (15 min); values outside 1–86399 keep the default. It catches a backend that keeps a stream open without finishing. When time runs out, the subagent reports what it has, marked incomplete. For `xibe run`, `--timeout` overrides it. |

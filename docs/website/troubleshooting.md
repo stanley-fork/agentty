@@ -6,7 +6,7 @@ nav_order: 10
 slug: troubleshooting
 ---
 
-Find the symptom you see, then follow the fix under it. If nothing here matches, [get a log](#reporting-a-bug) and open an issue.
+Find the symptom you see, then follow the fix under it. If nothing here matches, [get a log](#getting-a-log-for-a-bug-report) and open an issue.
 
 ## Connection and network
 

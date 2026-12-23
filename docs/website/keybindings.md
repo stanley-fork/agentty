@@ -203,7 +203,7 @@ When the agent has edited files, [[Ctrl+R]] opens the review pane. The edits are
 | [[Esc]] | Back to the list, or close |
 | [[Ctrl+O]] | Close |
 
-Background commands are in the list too, pinned on top with a `● LIVE` badge while they run. Opening one shows all of its output, following the newest line as it is printed; scroll up to read and [[End]] to follow again. The cursor still starts on the turn's newest call, so [[Ctrl+O]] [[Enter]] is the last output as before, and a new tool call never pulls you away from a command you are watching. See [Background work](/docs/background#reading-all-of-a-commands-output).
+Background commands are in the list too, pinned on top with a `● LIVE` badge while they run. Opening one shows all of its output, following the newest line as it is printed; scroll up to read and [[End]] to follow again. The cursor still starts on the turn's newest call, so [[Ctrl+O]] [[Enter]] is the last output as before, and a new tool call never pulls you away from a command you are watching. See [Background work](/docs/background#read-all-of-its-output).
 
 The thinking reader ([[Ctrl+U]]) uses the same keys; [[Ctrl+U]] closes it.
 

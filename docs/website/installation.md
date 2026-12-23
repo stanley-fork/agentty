@@ -33,7 +33,7 @@ It picks the right build for your machine, checks its SHA256, and installs to `~
 | macOS / Linux (Homebrew) | `brew tap 1ay1/tap && brew install xibe` |
 | Windows | `winget install xibe` |
 | Arch | `yay -S xibe-bin` |
-| Debian / Ubuntu, Fedora, openSUSE | `.deb` / `.rpm`, [below](#debian--ubuntu) |
+| Debian / Ubuntu, Fedora, openSUSE | `.deb` / `.rpm`, [below](#debian-ubuntu) |
 
 Everything else (Nix, Snap, Gentoo, Termux, the MSI, raw binaries) is further down.
 

@@ -89,11 +89,11 @@ Each search passes through these stages in order. Cheap stages are on. Slow or c
 | Dedup | Drops near-duplicate passages | On, threshold 0.92 | `XIBE_RAG_DEDUP=0`, `XIBE_RAG_DEDUP_THRESHOLD` |
 | Autocut | Cuts the list where scores drop sharply | On, sensitivity 2.0 | `XIBE_RAG_AUTOCUT=0`, `XIBE_RAG_AUTOCUT_SENSITIVITY` |
 | Stitching | Joins adjacent hits from the same file | On | `XIBE_RAG_STITCH=0` |
-| Trimming | Fits passages into the size budget (see [Token budget](#token-economy)) | On | `XIBE_RAG_OUTPUT_BYTES` |
+| Trimming | Fits passages into the size budget (see [Token budget](#token-budget)) | On | `XIBE_RAG_OUTPUT_BYTES` |
 
 Every result starts with a short **funnel** line. It shows how many candidates each stage kept and whether the run was `bm25` or `hybrid`. You can see when a query found little, or when the relevance floor cut a weak tail.
 
-The off-by-default stages are listed in [Optional stages](#optional-advanced-stages). Turn one on only after measuring it on your own files with `xibe rag-bench` and real questions.
+The off-by-default stages are listed in [Optional stages](#optional-stages). Turn one on only after measuring it on your own files with `xibe rag-bench` and real questions.
 
 ## What gets indexed
 

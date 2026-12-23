@@ -79,7 +79,7 @@ JetBrains can expose its own MCP servers to the agent via `default_mcp_settings`
 
 `use_custom_mcp` (default `true`) passes through the MCP servers you configured in the IDE; `use_idea_mcp` (default `false`) exposes the built-in IntelliJ MCP server, which gives the agent IDE-native tools like refactorings and inspections.
 
-xibe has [its own MCP configuration](mcp.html) in `~/.xibe/mcp.json`, and the two are additive — servers you configure here are on top of whatever the IDE passes in.
+xibe has [its own MCP configuration](/docs/mcp) in `~/.xibe/mcp.json`, and the two are additive — servers you configure here are on top of whatever the IDE passes in.
 
 :::warning WSL is not supported
 JetBrains does not currently support ACP agents under the Windows Subsystem for Linux. On Windows, run the IDE and xibe natively, or use the TUI.
@@ -89,7 +89,7 @@ JetBrains does not currently support ACP agents under the Windows Subsystem for 
 
 If something misbehaves, AI Chat's **⋮** menu → **Get ACP Logs** downloads an archive of the agent's logs. For the full JSON-RPC traffic, enable `llm.agent.extended.logging` in the Registry (**Help → Find Action → Registry**) and restart.
 
-xibe's own log is independent and often more useful: `XIBE_LOG=debug` on the `env` block, then read `~/.xibe/logs/xibe.log`. See [logging](logging.html).
+xibe's own log is independent and often more useful: `XIBE_LOG=debug` on the `env` block, then read `~/.xibe/logs/xibe.log`. See [logging](/docs/logging).
 
 ## Model & permission profile
 
