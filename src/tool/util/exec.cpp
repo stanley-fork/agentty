@@ -662,7 +662,7 @@ class JaalSession final : public mt::Session {
             r.running = t.running;
             r.eof     = t.eof;
             r.outcome = std::move(t.outcome);
-            r.uptime  = std::chrono::duration_cast<std::chrono::seconds>(
+            r.uptime  = std::chrono::duration_cast<std::chrono::milliseconds>(
                 (t.running ? clock_t_::now() : t.ended_at) - core_->started);
             return r;
         });
@@ -691,7 +691,7 @@ class JaalSession final : public mt::Session {
     // both touch. guarded<T>: reachable only inside a lock body, nothing
     // escapes but owned values.
     struct Stream {
-        std::string  window;            // the newest `cap` bytes
+        std::string  window;            // the newest `cap` bytes (up to twice that)
         std::size_t  base = 0;          // absolute offset of window[0]
         std::size_t  seen = 0;          // absolute offset read() has handed out
         std::size_t  cap  = 128 * 1024;
@@ -705,7 +705,9 @@ class JaalSession final : public mt::Session {
 
         void append(std::string_view bytes) {
             window.append(bytes);
-            if (window.size() > cap) {
+            // Trimmed at twice the cap, not at every append: moving the whole
+            // window per 64 KB read costs more than the read.
+            if (window.size() > 2 * cap) {
                 const auto cut = window.size() - cap;
                 window.erase(0, cut);
                 base += cut;

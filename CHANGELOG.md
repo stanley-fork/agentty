@@ -55,6 +55,16 @@ All notable changes to xibe (called agentty up to 0.9.77). Versions follow [SemV
   changes directory or can't be parsed keeps its place in the order.
 
 ### Fixed
+- **The end of a very long command output is the real end.** When a
+  command printed several megabytes quickly, `shell` kept the first 8 MB,
+  with gaps, and showed the model the last lines of that as the tail, so a
+  huge build log could hide why the build failed. It now keeps an unbroken
+  start and an unbroken end, says how many bytes are missing in between,
+  and points at the log that has every byte. A `cd` in such a command
+  sticks again, too.
+- **Commands that print a lot return sooner.** Cleaning and searching the
+  output for errors took most of the time; a command that prints 15 MB
+  now takes less than half as long.
 - **`xibe run` in a container no longer refuses installer pipes.** The
   shell guard refused `curl ... | sh` (how uv, rustup and nvm install) and
   force pushes even in a throwaway box the run owns, costing turns on a
