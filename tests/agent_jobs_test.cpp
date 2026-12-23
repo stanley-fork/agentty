@@ -384,6 +384,39 @@ int main() {
         check(reports == static_cast<int>(aj::kMaxBackground), "E: all four report");
     }
 
+    // ── E2. The limit holds when the starts arrive together ─────────────────
+    // A fan-out of background tasks in one turn: each call used to count
+    // the running ones first and register after, so all of them passed.
+    {
+        aj::reset_for_test(cap);
+        constexpr int kStarts = 16;
+        std::atomic<int> started{0}, refused{0};
+        std::atomic<bool> go{false};
+        std::vector<std::thread> ts;
+        for (int i = 0; i < kStarts; ++i)
+            ts.emplace_back([&, i] {
+                while (!go.load()) std::this_thread::yield();
+                aj::Info info;
+                info.id = "sa-race" + std::to_string(i);
+                info.background = true;
+                const auto b = aj::begin_limited(agtest::cap(), std::move(info), aj::kMaxBackground);
+                if (b.stop) ++started;
+                if (b.over_limit) ++refused;
+            });
+        go = true;
+        for (auto& t : ts) t.join();
+        check(started.load() == static_cast<int>(aj::kMaxBackground)
+                  && refused.load() == kStarts - static_cast<int>(aj::kMaxBackground),
+              "E2: sixteen starts at once: four run, twelve are refused ("
+                  + std::to_string(started.load()) + " ran)");
+        check(aj::running_in_background(cap) == aj::kMaxBackground, "E2: and four are counted");
+        // An attached start is not counted against it.
+        aj::Info att;
+        att.id = "sa-attached";
+        check(aj::begin_limited(cap, std::move(att), aj::kMaxBackground).stop.has_value(),
+              "E2: an attached run still starts");
+    }
+
     // ── G. The user carries a finished agent on from inside it ────────────
     {
         aj::reset_for_test(cap);

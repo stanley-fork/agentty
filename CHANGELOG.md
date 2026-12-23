@@ -153,6 +153,32 @@ All notable changes to xibe (called agentty up to 0.9.77). Versions follow [SemV
   progress row out of what the card keeps. The card stays the agent's own:
   progress row, calls, and what it thinks and writes. The first status
   line also showed raw (`◆ explorer · turn 1/64 …`) until the first call.
+- **A quiet subagent isn't failed as hung.** A subagent that sent nothing
+  for 330 s (a build inside it that prints nothing, a local model reading
+  a long prompt, reasoning the provider doesn't stream) had its card
+  failed as "worker likely hung" while it carried on working, and its
+  report was thrown away when it came. A subagent has its own limits (a
+  stall watch on its model, 30 minutes of wall clock); the card now waits
+  for those.
+- **A finished agent card has no spinner left on it.** A call that was
+  still running when its agent was moved to the background, or stopped,
+  kept spinning on the card for good. It now shows `↗` (the work went on
+  in the background) or `⊘` (stopped).
+- **A subagent waiting to retry says so.** `↻ retry 2/3 in 8s (…)` was
+  only drawn before an agent's first call; after it, a rate-limited agent
+  showed nothing for up to half a minute. The notice is on the card's
+  progress row now.
+- **Stopping a subagent keeps what it found.** One stopped while it waited
+  to retry returned a single line, and one whose provider failed in an
+  unexpected way lost its whole run. Both now end with the usual report:
+  what it found, and a `session_id` to carry it on.
+- **Esc reaches a model that is another agent.** With an external ACP
+  agent as the model, Esc (and a subagent's stop, time limit and stall
+  watch) never reached the agent, which ran its round to the end. Two
+  subagents on the same external agent, started together, also got each
+  other's output; the second now waits for the first.
+- **The limit of four background subagents holds for a fan-out.** Several
+  started in one turn could all pass the check.
 - **Background notices aren't treated as your messages.** ↑ in the composer
   offered them as something you'd typed, and the thread list previewed
   them as yours.

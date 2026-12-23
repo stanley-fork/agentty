@@ -856,6 +856,18 @@ Cmd meta_update(Model& m, msg::MetaMsg mm) {
             // run and threw their output away -- the net is for a hung
             // syscall, not for a command doing exactly what it was told.
             const auto wedge_cap_for = [](const ToolUse& tc, std::chrono::seconds floor) {
+                // A subagent polices itself: its model stream has a stall
+                // watch, its tools their own limits, and the run a wall clock
+                // at which it stops and reports. A quiet stretch inside it (a
+                // build that prints nothing, a local model reading a long
+                // prompt, reasoning the provider doesn't stream) is not a
+                // hang, and the flat floor failed the card at 330 s as
+                // "worker likely hung" while the run carried on working, and
+                // threw its report away when it came. Its net is the run's
+                // own limit plus time to write the report.
+                if (tc.name.value == "task")
+                    return std::max(floor, tools::subagent::default_wall_limit()
+                                               + std::chrono::seconds{5 * 60});
                 std::int64_t secs = 0;
                 const auto& a = tc.args;
                 if (a.is_object()) {

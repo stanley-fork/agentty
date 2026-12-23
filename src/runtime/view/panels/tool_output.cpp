@@ -518,9 +518,12 @@ Element tool_output_panel(const Model& m) {
                     const bool selected = o->child_cursor == static_cast<int>(ci);
                     const bool open = std::ranges::find(o->child_open, c.id) != o->child_open.end();
                     using CS = ui::pane::ChildCall::State;
+                    // On a settled call nothing will update a row still
+                    // marked running (see agent_timeline): no spinner there.
                     cache.rows.push_back(ui::pane::ChildCall{
                         .state = c.state == S::Done ? CS::Done : failed ? CS::Failed
-                               : cancelled ? CS::Cancelled : c.state == S::Running ? CS::Running : CS::Other,
+                               : cancelled ? CS::Cancelled
+                               : c.state == S::Running && e.is_live ? CS::Running : CS::Other,
                         .selected = selected,
                         .name     = std::string{tool_display_name(c.name)},
                         .hue      = tool_category_color(c.name),

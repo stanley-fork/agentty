@@ -177,7 +177,8 @@ public:
     ~ExternalAcpBackend() override = default;
 
     // AcpBackend contract. Drives one round; streams SessionUpdates to `sink`;
-    // returns the round's TurnResult. Thread-compatible: one round at a time.
+    // returns the round's TurnResult. One round at a time: a second caller
+    // waits for the first (its cancel ends the wait).
     // ExternalAcpBackend's turn: send session/prompt and stream session/update
     // into `sink` until the PromptResult. Exactly one terminal event.
     // Blocks on the agent's reply: `unlocked`.
@@ -269,6 +270,10 @@ private:
         maya::stop_group                               inflight;
     };
     maya::published<Round> round_;
+    // One round at a time, enforced: true while a round is running.
+    // Subagents on this agent that start together share this backend; the
+    // second waits here (prompt()), and a finishing round wakes it.
+    maya::guarded<bool> turn_busy_{false};
 
     // Questions out to the user this round. Copy-on-write, no lock: an
     // answer writes to the peer, so it must never run under one.

@@ -534,11 +534,21 @@ maya::AgentTimeline::Config agent_timeline_config(std::span<const ToolUse> tool_
                     if (auto p = kd.rfind("  \xc2\xb7  cancelled"); p != std::string::npos
                         && p + 13 == kd.size())
                         kd.resize(p);
+                // A row can still say "running" on a card that has settled:
+                // the agent was moved to the background mid-call, stopped
+                // mid-call, or its last reply was cut off after naming a
+                // call. Nothing will ever update it, so a spinner there turns
+                // forever. Say what is true instead: the work went on
+                // elsewhere (↗), or it was stopped (⊘).
+                auto kstatus = tool_event_status(kt);
+                if (tc.is_terminal() && !maya::is_terminal(kstatus))
+                    kstatus = went_to_background(tc) ? maya::AgentEventStatus::Detached
+                                                     : maya::AgentEventStatus::Cancelled;
                 kids->push_back({
                     .name = tool_display_name(kt.name.value),
                     .detail = std::move(kd),
                     .category_color = tool_category_color(kt.name.value),
-                    .status = tool_event_status(kt),
+                    .status = kstatus,
                 });
             }
             kids_sp = std::move(kids);

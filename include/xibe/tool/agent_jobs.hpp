@@ -134,6 +134,16 @@ void set_host_delivers(const maya::unlocked& cap, bool on);
 // that id is already going (two resumes of one session racing): one id, one
 // run, checked and claimed under one lock.
 [[nodiscard]] std::optional<std::stop_token> begin(const maya::unlocked& cap, Info info);
+// The same, for a start that counts against the background limit: refused
+// (over_limit) when `max_background` background runs are already going.
+// Counted and claimed under one lock, so calls that arrive together (a
+// fan-out of background tasks in one turn) can't all pass a check made
+// before any of them had registered.
+struct Begun {
+    std::optional<std::stop_token> stop;
+    bool over_limit = false;
+};
+[[nodiscard]] Begun begin_limited(const maya::unlocked& cap, Info info, std::size_t max_background);
 void set_feed(const maya::unlocked& cap, const std::string& id, std::string feed,
               std::vector<ToolUse::Child> children);
 void set_model(const maya::unlocked& cap, const std::string& id, std::string model);

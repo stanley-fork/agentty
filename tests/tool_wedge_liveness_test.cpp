@@ -44,7 +44,8 @@ constexpr steady_clock::time_point kNow = app::kTestEpoch;
 
 // A model parked in ExecutingTool with one Running tool whose launch and
 // last-progress times we control. `progress_ago` < 0 means "no progress yet".
-Model model_with_running_tool(seconds started_ago, seconds progress_ago) {
+// `tool`: `read` declares no time of its own, so the flat floor applies.
+Model model_with_running_tool(seconds started_ago, seconds progress_ago, const char* tool = "read") {
     Model m;
     m.s.phase = phase::ExecutingTool{phase::Active{}};
 
@@ -52,7 +53,7 @@ Model model_with_running_tool(seconds started_ago, seconds progress_ago) {
     asst.role = Role::Assistant;
     ToolUse tc;
     tc.id   = ToolCallId{"tc-1"};
-    tc.name = ToolName{"task"};
+    tc.name = ToolName{tool};
     tc.args = nlohmann::json{{"prompt", "exhaustive audit"}};
 
     const auto now = kNow;
@@ -253,5 +254,29 @@ TEST_CASE("tool wedge liveness") {
                             {{"timeout", 5}});
         m = tick(std::move(m));
         check(tool_running(m), "G: a short timeout keeps the 330s floor");
+    }
+
+    // ── H. A quiet subagent is not a hung tool. ──────────────────────────────
+    // A `task` run goes quiet for honest reasons: a build inside it that
+    // prints nothing, a local model reading a long prompt, reasoning the
+    // provider doesn't stream. The flat floor failed its card at 330 s as
+    // "worker likely hung" while the run carried on, and its report was
+    // thrown away when it arrived. The run has its own wall clock (30 min);
+    // the net sits past that.
+    {
+        Model m = model_with_running_tool(seconds{400}, seconds{-1}, "task");
+        m = tick(std::move(m));
+        check(tool_running(m), "H: a subagent silent for 400s is left running");
+    }
+    {
+        Model m = model_with_running_tool(seconds{1500}, seconds{1200}, "task");
+        m = tick(std::move(m));
+        check(tool_running(m), "H: ...and one whose last sign of life was 20 minutes ago");
+    }
+    {
+        // Past the run's own limit plus time for the report: it is stuck.
+        Model m = model_with_running_tool(seconds{3000}, seconds{-1}, "task");
+        m = tick(std::move(m));
+        check(tool_failed(m), "H: past its own wall clock and report grace, the net still trips");
     }
 }

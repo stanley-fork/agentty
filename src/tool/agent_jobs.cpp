@@ -89,10 +89,20 @@ bool host_delivers(const maya::unlocked& cap) {
 }
 
 std::optional<std::stop_token> begin(const maya::unlocked& cap, Info info) {
-    return reg().with(cap, [](Registry& r, Info info) -> std::optional<std::stop_token> {
+    return begin_limited(cap, std::move(info), static_cast<std::size_t>(-1)).stop;
+}
+
+Begun begin_limited(const maya::unlocked& cap, Info info, std::size_t max_background) {
+    return reg().with(cap, [](Registry& r, Info info, std::size_t max_background) -> Begun {
         if (const auto it = r.by_id.find(info.id);
             it != r.by_id.end() && it->second.info.state == State::Running)
-            return std::nullopt;
+            return {};
+        if (info.background) {
+            std::size_t going = 0;
+            for (const auto& [_, e] : r.by_id)
+                if (e.info.state == State::Running && e.info.background) ++going;
+            if (going >= max_background) return {.stop = std::nullopt, .over_limit = true};
+        }
         info.state   = State::Running;
         info.started = std::chrono::steady_clock::now();
         info.ended   = {};
@@ -113,8 +123,8 @@ std::optional<std::stop_token> begin(const maya::unlocked& cap, Info info) {
                             std::make_move_iterator(notes.end()));
         touch(r, e);
         evict_ended(r);
-        return e.stop.get_token();
-    }, std::move(info));
+        return {.stop = e.stop.get_token(), .over_limit = false};
+    }, std::move(info), max_background);
 }
 
 void set_feed(const maya::unlocked& cap, const std::string& id, std::string feed,

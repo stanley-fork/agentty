@@ -5,12 +5,14 @@
 // hang. The feed's prose now carries the thinking (each line marked), and the
 // card draws its newest lines under the status row.
 
+#include <span>
 #include <string>
 #include <string_view>
 
 #include "agtest.hpp"
 
 #include "xibe/domain/ui_live.hpp"
+#include "xibe/runtime/view/thread/turn/agent_timeline/agent_timeline.hpp"
 #include "xibe/runtime/view/thread/turn/agent_timeline/tool_body_preview.hpp"   // task_trailer
 #include "xibe/tool/agent_feed.hpp"
 #include "xibe/tool/util/utf8.hpp"
@@ -228,4 +230,67 @@ TEST_CASE("task card: a settled call has no trailer") {
     ToolUse t = running_task(af::compose(kStatus, "", p));
     t.settle_done(std::chrono::steady_clock::now(), "report");
     CHECK(ui::task_trailer(t).empty());
+}
+
+namespace {
+ToolUse::Child child(std::string id, std::string name, ToolUse::Child::State st) {
+    ToolUse::Child c;
+    c.id = std::move(id);
+    c.name = std::move(name);
+    c.args = nlohmann::json{{"path", "src/a.cpp"}};
+    c.state = st;
+    return c;
+}
+std::string body_text(const ToolUse& t) {
+    return ui::tool_body_preview_config(t).text;
+}
+}  // namespace
+
+TEST_CASE("task card: a retry notice rides the progress row once calls are nested") {
+    // With nested rows the log isn't drawn, so a run waiting out a rate
+    // limit showed nothing for half a minute.
+    af::Prose none;
+    ToolUse t = running_task(af::compose(
+        kStatus, "\n  \xe2\x9c\x93 read src/a.cpp\n  \xe2\x86\xbb retry 2/3 in 8s (HTTP 529: overloaded)", none));
+    t.children = {child("c1", "read", ToolUse::Child::State::Done)};
+    const std::string waiting = body_text(t);
+    CHECK(has(waiting, "turn 2/80"));
+    CHECK(has(waiting, "\xe2\x86\xbb retry 2/3 in 8s (HTTP 529: overloaded)"));
+    CHECK(waiting.find('\n') == std::string::npos);   // one row: the card's height doesn't change
+
+    // The next call replaces it: the notice is only the newest thing.
+    ToolUse next = running_task(af::compose(
+        kStatus, "\n  \xe2\x86\xbb retry 2/3 in 8s (HTTP 529: overloaded)\n  \xe2\x97\x8b grep TODO", none));
+    next.children = {child("c1", "read", ToolUse::Child::State::Done),
+                     child("c2", "grep", ToolUse::Child::State::Running)};
+    CHECK(!has(body_text(next), "retry"));
+}
+
+TEST_CASE("task card: a settled card has no spinning rows") {
+    // A row can still be marked running when the card settles: the agent was
+    // moved to the background mid-call, or stopped mid-call. Nothing will
+    // update it again, so its spinner turned forever.
+    const auto kids_of = [](const ToolUse& t) {
+        const auto cfg = ui::agent_timeline_config(std::span<const ToolUse>{&t, 1}, 0, maya::Color{});
+        REQUIRE(cfg.events.size() == 1);
+        REQUIRE(cfg.events[0].children);
+        return *cfg.events[0].children;
+    };
+    af::Prose none;
+    ToolUse t = running_task(af::compose(kStatus, "", none));
+    t.children = {child("c1", "read", ToolUse::Child::State::Done),
+                  child("c2", "grep", ToolUse::Child::State::Running)};
+    // While it runs, the row runs.
+    CHECK(kids_of(t)[1].status == maya::AgentEventStatus::Running);
+
+    ToolUse moved = t;
+    moved.settle_done(std::chrono::steady_clock::now(),
+                      "The user moved sa-1b1a8 (explorer) to the background; it keeps working.");
+    const auto away = kids_of(moved);
+    CHECK(away[0].status == maya::AgentEventStatus::Done);
+    CHECK(away[1].status == maya::AgentEventStatus::Detached);   // the work went on elsewhere
+
+    ToolUse ended = t;
+    ended.settle_failed(std::chrono::steady_clock::now(), "[subagent stopped]");
+    CHECK(kids_of(ended)[1].status == maya::AgentEventStatus::Cancelled);
 }

@@ -2191,15 +2191,26 @@ provider::StreamResult run_one_completion(Thread& thread,
     provider::ParallelFanout fan{sink};
     const auto fan_sink = fan.sink();
     result = run_watched(ctx.capability(), lv, stall_after, cut_at, [&]() -> provider::StreamResult {
-        if (!route_provider.empty() && cfg.stream_to) {
-            // A role pinned on another endpoint. stream_to resolves that
-            // provider's own credential before dispatching — see the auth block
-            // above for why this path skips the active-provider lookup.
-            return cfg.stream_to(ctx.capability(), route_provider, std::move(req), fan_sink);
+        // A provider that throws (a JSON it can't parse, a dialect's own
+        // error) is a failed request like any other: classified, retried,
+        // and the run keeps what it has done. Left to unwind, it took the
+        // whole run with it -- no retry, no report, no session to resume --
+        // where the main turn turns the same throw into a stream error.
+        try {
+            if (!route_provider.empty() && cfg.stream_to) {
+                // A role pinned on another endpoint. stream_to resolves that
+                // provider's own credential before dispatching — see the auth block
+                // above for why this path skips the active-provider lookup.
+                return cfg.stream_to(ctx.capability(), route_provider, std::move(req), fan_sink);
+            }
+            if (cfg.stream) return cfg.stream(ctx.capability(), std::move(req), fan_sink);
+            provider::anthropic::AnthropicProvider p;
+            return p.stream(ctx.capability(), std::move(req), fan_sink);
+        } catch (const std::exception& e) {
+            return provider::StreamResult::failed(std::string{"provider error: "} + e.what());
+        } catch (...) {
+            return provider::StreamResult::failed("provider error: unknown exception");
         }
-        if (cfg.stream) return cfg.stream(ctx.capability(), std::move(req), fan_sink);
-        provider::anthropic::AnthropicProvider p;
-        return p.stream(ctx.capability(), std::move(req), fan_sink);
     });
     fan.finish();
     // Deregister before anything else runs: the callbacks capture `cancel`,
@@ -2645,8 +2656,7 @@ public:
                             const mt::SubagentRequest& sreq, RunStats st, bool& is_error) {
         const auto& cap = ctx.capability();
         const std::string type_name{resolve_agent_type(req.agent_type)->name};
-        if (sreq.background
-            && agent_jobs::running_in_background(cap) >= agent_jobs::kMaxBackground) {
+        const auto over_limit = [&] {
             std::string ids;
             for (const auto& i : agent_jobs::list(cap))
                 if (i.state == agent_jobs::State::Running && i.background)
@@ -2655,7 +2665,7 @@ public:
             return "task: " + std::to_string(agent_jobs::kMaxBackground)
                  + " background subagents are already running (" + ids + "). Wait "
                    "for a report, or stop one with task(session_id, stop: true).";
-        }
+        };
 
         const std::string id = st.session_id;
         agent_jobs::Info info;
@@ -2665,7 +2675,11 @@ public:
         info.title      = title_of(sreq);
         info.model      = st.model_override;   // auto: filled in at its first request
         info.background = sreq.background;
-        auto claimed = agent_jobs::begin(cap, std::move(info));
+        // Counted and claimed in one step: background tasks fanned out in
+        // one turn used to all pass a count taken before any had registered.
+        auto begun = agent_jobs::begin_limited(cap, std::move(info), agent_jobs::kMaxBackground);
+        if (begun.over_limit) return over_limit();
+        auto claimed = std::move(begun.stop);
         if (!claimed) {
             // Another call resumed it first (parallel calls, or the user
             // carrying it on): this prompt becomes a message to that run.
@@ -3025,16 +3039,8 @@ public:
         // suite, and an untested stop path is one that quietly stops
         // working — which is how the read-context scope regressed. The env
         // var is read once per run; unset or unparseable means the default.
-        const auto max_wall_clock = [stats] {
-            if (stats && stats->wall) return *stats->wall;
-            if (const char* s = std::getenv("XIBE_SUBAGENT_MAX_SECONDS")) {
-                char* end = nullptr;
-                const long v = std::strtol(s, &end, 10);
-                if (end != s && v > 0 && v < 86'400)
-                    return std::chrono::seconds(v);
-            }
-            return std::chrono::seconds(30 * 60);
-        }();
+        const auto max_wall_clock = stats && stats->wall ? *stats->wall
+                                                         : subagent::default_wall_limit();
         // NESTED runs inherit the enclosing deadline rather than starting a
         // fresh one — see subagent::DeadlineScope for why (kMaxDepth is 2, so
         // a per-run clock would make the real bound depth x the advertised
@@ -3644,18 +3650,17 @@ public:
                                                     stream_failures - 1);
                 log += "\n  ↻ retry " + std::to_string(stream_failures)
                      + "/" + std::to_string(kMaxStreamRetries)
-                     + " in " + std::to_string(wait.count()) + "ms (" + err + ")";
+                     + " in " + std::to_string(std::max<long long>(1, (wait.count() + 500) / 1000))
+                     + "s (" + err + ")";
                 live.emit(log);
                 if (ctx.wait(wait, run_reg.token())) {
+                    // Stopped while it waited: out the way every other
+                    // cancel goes, so what it found so far, and the session
+                    // id to carry it on, still arrive as its report. It
+                    // used to return one bare line from here.
                     is_error = true;
-                    if (stats) {
-                        stats->cancelled  = true;
-                        stats->turns      = turns;
-                        stats->last_error = err;
-                        // Kept, so the session can be resumed from here.
-                        stats->final_thread = thread;
-                    }
-                    return "subagent cancelled while waiting to retry: " + err;
+                    last_error = "subagent cancelled while waiting to retry: " + err;
+                    break;
                 }
                 --turns;
                 continue;

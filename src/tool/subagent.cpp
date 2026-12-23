@@ -4,6 +4,7 @@
 #include "xibe/util/sendable.hpp"   // maya::guarded + the opt-ins Live needs
 
 #include <algorithm>
+#include <cstdlib>
 #include <mutex>   // std::once_flag
 #include <optional>
 #include <stop_token>
@@ -98,6 +99,16 @@ void set_choices(Io, Effort parent_effort,
 struct RunRegistration::State {
     std::optional<maya::stop_group::member> member;
 };
+
+std::chrono::seconds default_wall_limit() {
+    // launch-env: read per run, so a test can set it before starting one
+    if (const char* s = std::getenv("XIBE_SUBAGENT_MAX_SECONDS")) {
+        char* end = nullptr;
+        const long v = std::strtol(s, &end, 10);
+        if (end != s && v > 0 && v < 86'400) return std::chrono::seconds(v);
+    }
+    return std::chrono::seconds(30 * 60);
+}
 
 namespace {
 

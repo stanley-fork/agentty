@@ -337,15 +337,20 @@ StreamResult stream_external_acp(const maya::unlocked& cap, const std::string& a
             [&](const auto&) { /* plan / commands / mode / info: not streamed */ });
     };
 
-    auto cancel = std::make_shared<http::CancelToken>();
-    req.cancel  = cancel;   // the runtime trips this on Esc (see below)
+    // The caller's handle when it brought one: Esc on the turn, and for a
+    // subagent its stop, its stall watch and its deadline, all trip that
+    // one. This used to make a fresh token and assign it to `req`, which is
+    // a copy: nothing outside ever saw it, so none of those reached the
+    // agent and its round ran on to the end.
+    auto cancel = req.cancel ? req.cancel : std::make_shared<http::CancelToken>();
+    req.cancel  = cancel;
 
     // Someone is watching: the agent's permission questions go to them. Each
     // becomes an AcpPermissionAsk on the sink; the user's answer comes back
     // through answer_acp_permission() with the same ask id.
     std::vector<std::string> my_asks;   // this turn's, dropped when it ends
-    // This turn's identity for its ask ids: the cancel token is a fresh
-    // allocation per turn and lives until the turn returns.
+    // This turn's identity for its ask ids: the cancel token is one
+    // allocation per request and lives until the turn returns.
     const std::string turn_tag = std::to_string(reinterpret_cast<std::uintptr_t>(cancel.get()));
     if (req.interactive_asks) {
         tsink.ask = [&sink, &my_asks, turn_tag](const maya::unlocked& c, const a::RequestPermissionParams& p,

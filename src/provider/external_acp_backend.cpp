@@ -602,6 +602,33 @@ TurnResult ExternalAcpBackend::prompt(const maya::unlocked&       cap,
                                       const Request&              req,
                                       const TurnSink&             sink,
                                       const http::CancelTokenPtr& cancel) {
+    // One round at a time. Two do arrive together: subagents on this agent,
+    // fanned out in one turn, share its one backend. The second used to
+    // publish its round over the first's, so the first's updates went to
+    // the second's sink, and the first could return while the reader was
+    // still calling into its own (a reference to a frame that was gone).
+    // It waits its turn now, holding nothing; its own cancel ends the wait.
+    {
+        using namespace std::chrono_literals;
+        for (;;) {
+            if (cancel && cancel->is_cancelled()) return TurnResult::cancelled();
+            // The body runs whether or not the wait saw it free: it decides.
+            const auto claimed = turn_busy_.wait_with_for(cap, 100ms,
+                [](const bool& busy) { return !busy; },
+                [](bool& busy) {
+                    if (busy) return false;
+                    busy = true;
+                    return true;
+                }).first;
+            if (claimed) break;
+        }
+    }
+    struct TurnHeld {
+        ExternalAcpBackend*   self;
+        const maya::unlocked& cap;   // the prompt's: this thread holds nothing
+        ~TurnHeld() { self->turn_busy_.with(cap, [](bool& busy) { busy = false; }); }
+    } turn_held{this, cap};
+
     // Open (or reuse) the session.
     std::optional<TurnError> sess_err;
     auto sid = ensure_session_(cap, req, sess_err);

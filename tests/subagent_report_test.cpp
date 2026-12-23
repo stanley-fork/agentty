@@ -520,6 +520,30 @@ int main() {
               "Y: the call log carries no thinking");
     }
 
+    // ── Z. A provider that throws is a failed request, not the end of the run. ──
+    // An exception out of the stream call used to unwind the whole run: no
+    // retry classification, no report of what it had done, no session to
+    // carry on. It is a stream error now, as it is for the main turn.
+    {
+        install_scripted_stream([](int turn, const provider::Request&,
+                                   const provider::EventSink& sink) {
+            if (turn == 0) {
+                emit_text(sink, "FOUND_BEFORE_THE_THROW in src/a.cpp");
+                emit_tool_call(sink, "z0", "grep", json{{"pattern", "zzz_absent_z0"}});
+                emit_finish(sink, StopReason::ToolUse);
+                return;
+            }
+            throw std::runtime_error("PARSER_BLEW_UP");
+        });
+        auto out = run_task("grep, then the provider throws");
+        check(out.is_error, "Z: the run is reported as failed");
+        check(has(out.text, "outcome: partial (provider error)"),
+              "Z: the report says the provider failed [" + out.text.substr(0, 200) + "]");
+        check(has(out.text, "FOUND_BEFORE_THE_THROW"), "Z: what it had found is in the report");
+        check(has(out.text, "session_id:"),
+              "Z: it is a subagent report (resumable), not an exception out of the tool");
+    }
+
     // ── B. Writes prose at the end: clean final report. ─────────────────
     // Explore for a couple of turns, then on turn 3 stop calling tools and
     // write the real answer. The runner must return exactly that prose.

@@ -505,7 +505,7 @@ void render_agents(int cols) {
                    "\xe2\x97\x86 reviewer \xc2\xb7 turn 4/32 \xc2\xb7 6 tools \xc2\xb7 1m 35s\n"
                    "  \xe2\x9c\x93 git_diff  master...pr-132\n"
                    "  \xe2\x9c\x93 read  src/tool/util/handoff_gate.cpp\n"
-                   "  \xe2\x86\xbb retry 1/3 in 2000ms (HTTP 529: overloaded)")});
+                   "  \xe2\x86\xbb retry 1/3 in 2s (HTTP 529: overloaded)")});
 
     // Parallel fan-out: three agents in one turn, at different stages.
     {
@@ -557,6 +557,17 @@ void render_agents(int cols) {
             kid("c5", "shell", json{{"command", "ctest --test-dir /tmp/mcp-build -R edit"}}, C::State::Running, "", 0),
         };
         scene("agent \xc2\xb7 nested (running)", "make edit splice in place", {std::move(t)});
+
+        // Waiting out a rate limit: the notice rides the progress row.
+        ToolUse w = running(task("n1b", "reviewer", "Review PR #132 gate changes"), 95,
+            "\xe2\x97\x86 reviewer \xc2\xb7 turn 4/32 \xc2\xb7 2 tools \xc2\xb7 1m 35s\n"
+            "  \xe2\x9c\x93 read  src/tool/util/handoff_gate.cpp\n"
+            "  \xe2\x86\xbb retry 2/3 in 8s (HTTP 529: overloaded)");
+        w.children = {
+            kid("w1", "grep", json{{"pattern", "handoff"}}, C::State::Done, grep_out, 90),
+            kid("w2", "read", json{{"path", "src/tool/util/handoff_gate.cpp"}}, C::State::Done, "a\nb\n", 3),
+        };
+        scene("agent \xc2\xb7 nested (retrying)", "review the PR", {std::move(w)});
 
         ToolUse d = task("n2", "explorer", "Map the gate");
         d.status = ToolUse::Done{now - seconds{40}, now,

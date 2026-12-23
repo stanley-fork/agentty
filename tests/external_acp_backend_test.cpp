@@ -415,6 +415,57 @@ void test_user_cancel_via_token() {
     CHECK(res.error.has_value() && res.error->user_cancel);
 }
 
+// Two rounds on one backend at once: subagents on the same external agent,
+// started in one turn. The second used to publish its round over the first's
+// (crossed updates, and a sink called after its prompt() had returned). It
+// waits now, and cancelling it ends its wait without touching the first.
+void test_second_round_waits_for_the_first() {
+    auto h = make_harness(AgentScript{StopReason::EndTurn, false, /*block*/true});
+    P::TurnSink sink; sink.update = [](acp::SessionUpdate){};
+
+    auto cancel_a = std::make_shared<xibe::http::CancelToken>();
+    auto cancel_b = std::make_shared<xibe::http::CancelToken>();
+    std::atomic<bool> a_done{false}, b_done{false};
+    bool a_cancelled = false, b_cancelled = false;
+
+    std::thread a([&] {
+        auto res = h->backend->prompt(agtest::cap(), make_req("first"), sink, cancel_a);
+        a_cancelled = res.error.has_value() && res.error->user_cancel;
+        a_done = true;
+    });
+    std::this_thread::sleep_for(std::chrono::milliseconds(80));   // A is inside its round
+    std::thread b([&] {
+        auto res = h->backend->prompt(agtest::cap(), make_req("second"), sink, cancel_b);
+        b_cancelled = res.error.has_value() && res.error->user_cancel;
+        b_done = true;
+    });
+    std::this_thread::sleep_for(std::chrono::milliseconds(120));
+    CHECK(!a_done.load());
+    CHECK(!b_done.load());          // waiting its turn, not running beside A
+
+    cancel_b->cancel();
+    b.join();
+    CHECK(b_cancelled);
+    // B never started a round, so it sent the agent no session/cancel: A,
+    // which this fake only ends on one, is still going.
+    std::this_thread::sleep_for(std::chrono::milliseconds(80));
+    CHECK(!a_done.load());
+
+    cancel_a->cancel();
+    a.join();
+    CHECK(a_cancelled);
+
+    // The gate is free again: a third round runs (and is cancelled) as usual.
+    auto cancel_c = std::make_shared<xibe::http::CancelToken>();
+    std::thread tripper([&] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(60));
+        cancel_c->cancel();
+    });
+    auto res = h->backend->prompt(agtest::cap(), make_req("third"), sink, cancel_c);
+    tripper.join();
+    CHECK(res.error.has_value() && res.error->user_cancel);
+}
+
 // A BUGGY agent that never settles the cancelled prompt future. Without the
 // backend's engine-level escape hatch, prompt() would block forever in the
 // getter-join. We assert it still returns cancelled, bounded in wall-clock.
@@ -842,6 +893,7 @@ int main(int argc, char** argv) {
     test_refusal_is_error();
     test_agent_cancelled_stop_reason();
     test_user_cancel_via_token();
+    test_second_round_waits_for_the_first();
     test_cancel_against_non_settling_agent_is_bounded();
     test_map_stop_reason_pure();
     test_delegate_callbacks_wired();

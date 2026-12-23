@@ -144,6 +144,17 @@ std::string status_row(std::string_view first, long long quiet_secs = 0) {
     return bar + std::string{rest};
 }
 
+// The log's last line when it is a notice from the runner ("↻ …", "⚠ …")
+// and not a call's line. Empty otherwise: the next call replaces it.
+std::string_view newest_notice(std::string_view log) {
+    while (!log.empty() && (log.back() == '\n' || log.back() == ' ')) log.remove_suffix(1);
+    const auto nl = log.rfind('\n');
+    std::string_view last = nl == std::string_view::npos ? log : log.substr(nl + 1);
+    while (!last.empty() && last.front() == ' ') last.remove_prefix(1);
+    return last.starts_with("\xe2\x86\xbb") || last.starts_with("\xe2\x9a\xa0") ? last   // ↻ ⚠
+                                                                                  : std::string_view{};
+}
+
 // The end of a line too long for `cols` cells, from a word start, behind an
 // ellipsis: "… whether the retry path covers a stall". Short lines pass.
 std::string line_end(std::string ln, std::size_t cols) {
@@ -202,6 +213,16 @@ bool task_body(const ToolUse& tc, maya::ToolBodyPreview::Config& out) {
         // With nested rows (the runner sent structured children), they ARE
         // the activity: the body is the one-line status row.
         std::string text = status;
+        // The run's newest notice, when it is the last thing that happened:
+        // "↻ retry 2/3 in 8s (overloaded)", "⚠ cut off at the output limit".
+        // With nested rows the log isn't drawn, so a run waiting out a rate
+        // limit showed nothing for half a minute. On the progress row, so the
+        // card's height doesn't change when it comes and goes.
+        if (!tc.children.empty())
+            if (const auto note = newest_notice(parts.log); !note.empty()) {
+                if (!text.empty()) text += ui::mark::sep;
+                text += note;
+            }
         if (tc.children.empty() && !parts.log.empty()) {
             // Pre-sliced: status row + the newest feed lines, shown verbatim
             // (CodeBlock + show_all) so the widget's own tail can't scroll

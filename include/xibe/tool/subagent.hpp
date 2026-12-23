@@ -141,6 +141,13 @@ void set_provider(Io, std::string provider);
 // agent; the first subagent runs at depth 1.
 inline constexpr int kMaxDepth = 2;
 
+// A run's wall-clock ceiling when its caller sets none: 30 minutes, or
+// XIBE_SUBAGENT_MAX_SECONDS (so the stop path can be tested). The run loop
+// stops and reports at it. The UI's last-resort net for a `task` call sits
+// past it (update/meta.cpp), so the two can't disagree about how long a
+// quiet run may take.
+[[nodiscard]] std::chrono::seconds default_wall_limit();
+
 // Maximum sub-agent turns (model completions) before the loop force-stops
 // and returns whatever it has. Bounds token spend + wall-clock so a
 // looping subagent can't wedge the parent indefinitely.
