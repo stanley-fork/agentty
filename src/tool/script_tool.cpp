@@ -172,6 +172,10 @@ struct Channel {
         std::error_code ec;
         std::string base = std::filesystem::temp_directory_path(ec).string();
         if (ec || base.empty()) base = "/tmp";
+        // A socket path holds ~104 bytes (darwin; 108 on linux) and a TMPDIR
+        // can be nearly that long by itself. /tmp always fits.
+        static constexpr std::string_view kLeaf = "/xibe-script-XXXXXX/tool.sock";
+        if (base.size() + kLeaf.size() >= sizeof(sockaddr_un{}.sun_path)) base = "/tmp";
         std::string tmpl = base + "/xibe-script-XXXXXX";
         if (!::mkdtemp(tmpl.data())) return std::string{"mkdtemp: "} + std::strerror(errno);
         dir = tmpl;

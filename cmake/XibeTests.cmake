@@ -750,7 +750,8 @@ add_executable(persistence_race_test_narrow EXCLUDE_FROM_ALL
     src/util/logx.cpp src/util/dbglog.cpp src/util/home_dir.cpp
     src/util/user_root.cpp src/util/base64.cpp src/util/teardown.cpp
     src/io/shared_file.cpp
-    src/domain/web_search_config.cpp src/domain/sandbox_provenance.cpp)
+    src/domain/web_search_config.cpp src/domain/sandbox_provenance.cpp
+    src/domain/goal.cpp)
 target_include_directories(persistence_race_test_narrow PRIVATE include)
 # The runtime's headers: user_root.cpp uses maya::guarded for its warn-once set
 # (the concurrency banlist forbids a raw std::mutex).

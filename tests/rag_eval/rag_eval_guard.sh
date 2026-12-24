@@ -30,6 +30,19 @@ fails=0
 # 0.883 -> 0.867 (one query, "sign out of the active provider account")
 # when the core tool profile, `xibe prompt` and the script tool added files
 # that talk about the active provider. Same retrieval -- 0.86.
+#
+# 4d75edec is the one RETRIEVAL change in here: with no embedder the ranking
+# is BM25 alone (it used to fuse in rag-cpp's hash vectors). Measured on a
+# clean checkout, before -> after:
+#   xibe_code          hit@8 0.867 -> 0.850   MRR 0.696 -> 0.723
+#   xibe_code_heldout  hit@8 0.900 -> 0.925   MRR 0.628 -> 0.669
+#   xibe_docs          hit@8 0.933 -> 0.900   MRR 0.719 -> 0.733
+#   xibe_docs_heldout  hit@8 0.950 -> 0.950   MRR 0.858 -> 0.781
+# Better rank on three sets, three queries lost from the top 8 and one
+# gained, and docs_heldout's rank is the cost. The floors follow: 0.85 for
+# xibe_code's hit@8 and 0.76 for docs_heldout's MRR, and xibe_code's MRR
+# floor goes up to 0.70. The guard had not run since that commit (the
+# nightly stopped at a link error first), so nobody saw it fail.
 # set  hit@8-floor  MRR-floor
 while read -r set h8min mrrmin; do
     out=$("$A" rag-eval "tests/rag_eval/$set.json" 2>&1)
@@ -46,9 +59,9 @@ while read -r set h8min mrrmin; do
         fails=$((fails+1))
     fi
 done <<'EOF'
-xibe_code          0.86  0.67
+xibe_code          0.85  0.70
 xibe_code_heldout  0.90  0.62
 xibe_docs          0.90  0.67
-xibe_docs_heldout  0.95  0.82
+xibe_docs_heldout  0.95  0.76
 EOF
 exit $fails

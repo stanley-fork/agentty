@@ -89,29 +89,28 @@ struct LiveChildren {
     std::map<std::uint64_t, long> pids;
     std::uint64_t                 next = 0;
 };
-maya::guarded<LiveChildren>& live_children() {
-    static maya::guarded<LiveChildren> r;
-    return r;
+maya::cell<LiveChildren>& live_children() {
+    // Leaked: a detached pump still drops its child after main() returns,
+    // and a destroyed map there was a use-after-free at exit.
+    static auto* r = new maya::cell<LiveChildren>;
+    return *r;
 }
 // Registered for the scope of one child; drop() when its exit is seen.
-// Called from a pump or run_child, outside every lock, so it re-states
-// `unlocked` for its two short map operations.
+// A cell (leaf lock, no capability): run_child is also reached from inside
+// the RAG index lock (the docs converter, #112), where `unlocked` can't be
+// re-stated: thread_root there aborted every search_docs over a PDF.
 class LiveChild {
   public:
     explicit LiveChild(long pid) {
         if (pid <= 0) return;
-        key_ = maya::thread_root([&](const maya::unlocked& cap) {
-            return live_children().with(cap, [](LiveChildren& l, long p) {
-                l.pids.emplace(++l.next, p);
-                return l.next;
-            }, pid);
-        });
+        key_ = live_children().with([](LiveChildren& l, long p) {
+            l.pids.emplace(++l.next, p);
+            return l.next;
+        }, pid);
     }
     void drop() noexcept {
         if (key_ == 0) return;
-        maya::thread_root([&](const maya::unlocked& cap) {
-            live_children().with(cap, [](LiveChildren& l, std::uint64_t k) { l.pids.erase(k); }, key_);
-        });
+        live_children().with([](LiveChildren& l, std::uint64_t k) { l.pids.erase(k); }, key_);
         key_ = 0;
     }
     ~LiveChild() { drop(); }
@@ -1475,18 +1474,16 @@ mt::Splitter make_splitter() {
     return mt::Splitter{scope_fan_out, fan_out_width()};
 }
 
-// Re-states `unlocked` for one map read: called on the way to _Exit, from
-// the signal watcher or main, with no xibe lock held.
+// One short read of a leaf cell: called on the way to _Exit, from the
+// signal watcher or main.
 void kill_live_children() noexcept {
 #if !MAYA_OS_WINDOWS
     std::vector<long> pids;
     try {
-        pids = maya::thread_root([](const maya::unlocked& cap) {
-            return live_children().read(cap, [](const LiveChildren& l) {
-                std::vector<long> out;
-                for (const auto& [_, p] : l.pids) out.push_back(p);
-                return out;
-            });
+        pids = live_children().read([](const LiveChildren& l) {
+            std::vector<long> out;
+            for (const auto& [_, p] : l.pids) out.push_back(p);
+            return out;
         });
     } catch (...) {
         return;

@@ -156,6 +156,10 @@ All notable changes to xibe (called agentty up to 0.9.77). Versions follow [SemV
   list's empty-state text wraps under its own first letter.
 
 ### Fixed
+- **`script` runs with a long temp directory.** With no Linux sandbox (so
+  on every Mac) a script talks to xibe over a socket in `$TMPDIR`, and a
+  path past about 100 characters failed every script before it started
+  with `socket path too long`. Such a path now uses `/tmp`.
 - **Esc stops what the turn is running.** Pressing Esc while a tool ran
   marked its card cancelled and stopped nothing: a shell command ran to
   its end, and subagents the turn was waiting on kept working, asking

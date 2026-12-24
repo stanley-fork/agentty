@@ -258,6 +258,22 @@ int main() {
             check(ms_since(t0) < 1000, "stop reaches the child promptly");
         }
     }
+
+    // run_child inside a caller's lock. The docs converter runs it under the
+    // RAG index lock, and registering the child there re-stated `unlocked`:
+    // an abort on every docs search that had a PDF to convert.
+    {
+        static maya::guarded<int, maya::rank<20, "test.index">> index;
+        const int bad = maya::thread_root([](const maya::unlocked& cap) {
+            return index.with(cap, [](int&) {
+                xibe::tools::util::ChildRun run;
+                run.argv = {"/bin/sh", "-c", "echo converted"};
+                const auto r = xibe::tools::util::run_child(run);
+                return r.exited && r.output.find("converted") != std::string::npos ? 0 : 1;
+            });
+        });
+        check(bad == 0, "run_child works inside a caller's lock");
+    }
 #endif
 
     if (failures.load()) {

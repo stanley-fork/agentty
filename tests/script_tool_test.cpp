@@ -286,4 +286,25 @@ TEST_CASE("script: end to end with python3 (read, grep, refusal, caps, timeout)"
     CHECK(took < std::chrono::seconds{10});
 }
 
+// macOS hands out a long TMPDIR (/var/folders/…/T), and a nested one went
+// past what a socket path can hold: every script failed before it started.
+TEST_CASE("script: a TMPDIR too long for a socket path still runs") {
+    if (!have_python()) {
+        MESSAGE("python3 not on PATH; skipping");
+        return;
+    }
+    TempWorkspace ws;
+    const char* was = std::getenv("TMPDIR");
+    const std::string prev = was ? was : "";
+    const fs::path deep = ws.dir / std::string(60, 'a') / std::string(60, 'b');
+    fs::create_directories(deep);
+    REQUIRE(deep.string().size() > sizeof(sockaddr_un{}.sun_path));
+    ::setenv("TMPDIR", deep.c_str(), 1);
+    auto r = run_script("print('read-ok' if 'alpha' in tools.read(path='src/a.txt') else 'read-bad')\n");
+    if (was) ::setenv("TMPDIR", prev.c_str(), 1);
+    else     ::unsetenv("TMPDIR");
+    REQUIRE_MESSAGE(r.has_value(), (r ? std::string{} : r.error().detail));
+    CHECK(r->text.find("read-ok") != std::string::npos);
+}
+
 #endif  // !MAYA_OS_WINDOWS
