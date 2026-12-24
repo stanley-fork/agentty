@@ -328,6 +328,40 @@ jobs:
             /usr/local/Cellar/gcc
             /usr/local/Cellar/openssl@3
           key: ${{ steps.key.outputs.key }}
+      # A save that fails is only a warning: on 2026-12-24 the cache service
+      # timed out, the job went green with nothing saved, and the release
+      # that followed spent 2h45m building gcc again. Look, save once more,
+      # and go red if it still isn't there.
+      - id: saved
+        if: steps.restore.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            /usr/local/Cellar/gcc
+            /usr/local/Cellar/openssl@3
+          key: ${{ steps.key.outputs.key }}
+          lookup-only: true
+      - if: steps.restore.outputs.cache-hit != 'true' && steps.saved.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            /usr/local/Cellar/gcc
+            /usr/local/Cellar/openssl@3
+          key: ${{ steps.key.outputs.key }}
+      - id: saved2
+        if: steps.restore.outputs.cache-hit != 'true' && steps.saved.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            /usr/local/Cellar/gcc
+            /usr/local/Cellar/openssl@3
+          key: ${{ steps.key.outputs.key }}
+          lookup-only: true
+      - name: The cache must exist
+        if: steps.restore.outputs.cache-hit != 'true' && steps.saved.outputs.cache-hit != 'true' && steps.saved2.outputs.cache-hit != 'true'
+        run: |
+          echo "::error::the Intel compiler cache was built but not saved; the next release will build gcc itself"
+          exit 1
 
   # GCC, not Apple clang: i18n.cpp uses std::atomic<std::shared_ptr<T>>,
   # which libc++ doesn't implement. And jaal needs P1061 (GCC 16).
