@@ -414,9 +414,18 @@ jobs:
           GCC="$(brew --prefix gcc@16)/bin/gcc-16"
           cmake -S third_party/claybin -B build-clay -GNinja -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_C_COMPILER="$GCC" -DCMAKE_CXX_COMPILER="$GXX" -DCLAYBIN_TESTS=ON
-          cmake --build build-clay -j"$(sysctl -n hw.ncpu)" --target macos_backend_test macos_live_check
+          cmake --build build-clay -j"$(sysctl -n hw.ncpu)" --target macos_backend_test macos_live_check macos_escape_corpus_test
           ./build-clay/macos_backend_test
           ./build-clay/macos_live_check
+          # Every route out of seatbelt that has been tried, each asserting
+          # the canary stayed inside. Only a Mac can run it, and this job is
+          # the only Mac it ever meets; a run that skipped itself tested no
+          # sandbox at all.
+          set -o pipefail
+          ./build-clay/macos_escape_corpus_test 2>&1 | tee /tmp/escape.txt
+          if grep -q '^skip' /tmp/escape.txt; then
+            echo "::error::macos_escape_corpus_test skipped: no seatbelt sandbox was tested"; exit 1
+          fi
 
   # Compile-only Windows gate. Mirrors release.yml's build-windows configure
   # (vcpkg static openssl+nghttp2, MSVC, Release) but stops at the build:
