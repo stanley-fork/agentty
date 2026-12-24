@@ -1126,6 +1126,11 @@ if(NOT MAYA_TARGET_WINDOWS)
              COMMAND sh ${CMAKE_SOURCE_DIR}/tests/rag_eval/rag_eval_guard.sh
                      $<TARGET_FILE:xibe> ${CMAKE_SOURCE_DIR})
     set_tests_properties(rag_eval_guard PROPERTIES TIMEOUT 300 LABELS rag)
+    # The Homebrew formula renderer the release workflows share
+    # (scripts/render-homebrew-formula.sh), offline.
+    add_test(NAME release_scripts_test
+             COMMAND sh ${CMAKE_SOURCE_DIR}/tests/release_scripts_test.sh ${CMAKE_SOURCE_DIR})
+    set_tests_properties(release_scripts_test PROPERTIES TIMEOUT 60)
 endif()
 
 # ── Finalize: build xibe_tests + derived aggregates ──────────────────────

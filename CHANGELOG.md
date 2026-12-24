@@ -18,6 +18,10 @@ All notable changes to xibe (called agentty up to 0.9.77). Versions follow [SemV
   binaries were on it, so `releases/latest/download/…` (the Windows
   installer, the `.deb`, `.rpm` and raw-binary commands) returned 404
   until the builds finished. It becomes latest once the binaries are up.
+- **Homebrew keeps working on Intel Macs while a release builds.** Until
+  the Intel binary landed, hours after the rest, the formula had no URL for
+  that platform and `brew` refused to load it ("formula requires at least
+  a URL"). Intel Macs now stay on the previous release until theirs is up.
 - **`xibe update` no longer overwrites a Homebrew install.** The binary
   under Homebrew's Cellar was replaced in place, and `brew` went on
   reporting the version it had installed. xibe now says to run
