@@ -123,7 +123,10 @@ jobs:
               echo "::warning::$TAG is missing$miss; skipping $out until the release's failed legs are re-run"
             fi
           }
-          check brew  xibe-linux-x86_64 xibe-linux-aarch64 xibe-macos-x86_64 xibe-macos-arm64
+          # Not xibe-macos-x86_64: it lands hours after the rest, from
+          # release-macos-intel.yml, and the formula is published without it
+          # until then.
+          check brew  xibe-linux-x86_64 xibe-linux-aarch64 xibe-macos-arm64
           check scoop xibe-windows-x86_64.exe
           check aur   xibe-linux-x86_64 xibe-linux-aarch64
           exit $failed
@@ -161,14 +164,23 @@ jobs:
           # got a formula whose sha256 lines were the error text.
           LX=$(sum_for xibe-linux-x86_64)
           LA=$(sum_for xibe-linux-aarch64)
-          MX=$(sum_for xibe-macos-x86_64)
           MA=$(sum_for xibe-macos-arm64)
+          # Same rule as release.yml: no Intel mac binary yet, no Intel mac
+          # block in the formula.
+          cp packaging/homebrew/xibe.rb xibe.rb.in
+          if awk '$2=="xibe-macos-x86_64" {f=1} END {exit !f}' SHA256SUMS; then
+            MX=$(sum_for xibe-macos-x86_64)
+          else
+            MX=""
+            echo "::notice::xibe-macos-x86_64 is not on the release yet; the formula covers Intel macs once it is"
+            sed -e '/on_intel do/{N;/xibe-macos-x86_64/{N;N;d;};}' packaging/homebrew/xibe.rb > xibe.rb.in
+          fi
           sed -e "s/^  version \".*\"/  version \"$V\"/" \
               -e "s|@LINUX_X86_64_SHA256@|$LX|g" \
               -e "s|@LINUX_AARCH64_SHA256@|$LA|g" \
               -e "s|@MACOS_X86_64_SHA256@|$MX|g" \
               -e "s|@MACOS_ARM64_SHA256@|$MA|g" \
-              packaging/homebrew/xibe.rb > xibe.rb
+              xibe.rb.in > xibe.rb
           if grep -q -E '::error::|@[A-Z0-9_]+_SHA256@' xibe.rb; then
             echo "::error::formula has unresolved hashes; not publishing"; exit 1
           fi

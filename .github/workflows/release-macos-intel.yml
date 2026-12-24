@@ -1,0 +1,196 @@
+name: release macos intel
+
+# The Intel mac binary (xibe-macos-x86_64), on its own.
+#
+# It used to be a matrix leg of release.yml's macOS job. Homebrew has no Intel
+# bottle for gcc 16, so when the nightly's compiler cache misses this build
+# compiles gcc first: about four hours, against eighty minutes for everything
+# else. As a leg of that job it held the whole release back -- the final
+# checksums, Homebrew, Scoop, AUR, winget and the release gate all sat behind
+# `needs: build-macos`.
+#
+# So the two don't depend on each other. release.yml ships every other
+# platform and never looks at this binary; this workflow builds it for the
+# same tag, uploads it when it is ready, then adds it to SHA256SUMS and has
+# reconcile-manifests re-pin the Homebrew formula (published without Intel
+# macs until then). If this fails, the release is still complete and green;
+# re-run this workflow, or dispatch it with the tag.
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing release tag to build for, e.g. v0.9.84'
+        required: true
+
+permissions:
+  contents: write
+  actions: write   # finish dispatches reconcile-manifests
+
+concurrency:
+  group: release-macos-intel-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  GH_TOKEN: ${{ github.token }}
+  TAG: ${{ inputs.tag || github.ref_name }}
+
+jobs:
+  build:
+    name: macos x86_64
+    runs-on: macos-15-intel   # Intel (macos-13 retired)
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - name: Init submodules (HTTPS, race-tolerant)
+        run: |
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
+          for attempt in 1 2 3 4 5; do
+            if git submodule update --init --recursive --force; then break; fi
+            echo "submodule update failed (attempt $attempt) — full-fetching and retrying"
+            git submodule sync --recursive
+            git submodule foreach --recursive 'git fetch --prune origin || true'
+            sleep $((attempt * 10))
+          done
+          git submodule update --init --recursive --force
+      - name: Intel Homebrew cache key
+        # Homebrew has no Intel bottle for gcc 16: building it is 2h+. The
+        # nightly's brew-intel-cache job builds it on master and saves it;
+        # here we only restore. A miss (formula just bumped, or the save
+        # failed) falls back to building.
+        id: brewkey
+        run: |
+          brew update --quiet
+          v=$(brew info --json=v2 gcc openssl@3 | jq -r '[.formulae[] | .name + "-" + .versions.stable] | join("_")')
+          echo "key=brew-intel-v1-$v" >> "$GITHUB_OUTPUT"
+      - name: Restore Intel Homebrew compilers
+        id: brewcache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            /usr/local/Cellar/gcc
+            /usr/local/Cellar/openssl@3
+          key: ${{ steps.brewkey.outputs.key }}
+      - name: Link restored kegs
+        # The cache holds only the two kegs that have no bottle; their
+        # dependencies (gmp, mpfr, libmpc, isl, ...) do have bottles.
+        if: steps.brewcache.outputs.cache-hit == 'true'
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+        run: |
+          brew install --only-dependencies gcc openssl@3
+          brew link --overwrite gcc openssl@3
+      # From here down this is release.yml's build-macos job, for x86_64.
+      # Keep the two in step.
+      - name: Install deps (Homebrew)
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+        run: brew install gcc openssl@3 ninja
+      - name: Build static nghttp2 (Homebrew ships only the dylib)
+        run: |
+          ver=1.64.0
+          curl -fsSL "https://github.com/nghttp2/nghttp2/releases/download/v${ver}/nghttp2-${ver}.tar.gz" | tar xz
+          cd "nghttp2-${ver}"
+          ./configure --prefix="$PWD/../nghttp2-static" \
+            --enable-lib-only --enable-static --disable-shared CFLAGS="-O2"
+          make -j"$(sysctl -n hw.ncpu)"
+          make install
+      - name: Configure + build (standalone)
+        run: |
+          gcc_pfx="$(brew --prefix gcc)"
+          GCC="$(ls "$gcc_pfx"/bin/gcc-* | grep -E 'gcc-[0-9]+$' | sort -V | tail -1)"
+          GXX="$(ls "$gcc_pfx"/bin/g++-* | grep -E 'g\+\+-[0-9]+$' | sort -V | tail -1)"
+          # libquadmath has no -static flag: link its archive by full path.
+          QUADMATH="$gcc_pfx/lib/gcc/current/libquadmath.a"
+          PKG_CONFIG_PATH="$PWD/nghttp2-static/lib/pkgconfig" \
+          CC="$GCC" CXX="$GXX" cmake -B build -GNinja -DCMAKE_BUILD_TYPE=Release \
+            -DXIBE_STANDALONE=ON -DXIBE_AUTO_PULL_MAYA=OFF \
+            -DXIBE_USE_MIMALLOC=OFF \
+            -DRAGCPP_WITH_METAL=OFF \
+            -DOPENSSL_ROOT_DIR="$(brew --prefix openssl@3)" \
+            -DCMAKE_EXE_LINKER_FLAGS="-static-libstdc++ -static-libgcc $QUADMATH"
+          cmake --build build -j"$(sysctl -n hw.ncpu)"
+          # -x only: a full strip breaks getaddrinfo() on a GCC-linked Mach-O
+          # (see release.yml).
+          strip -x build/xibe
+          cp build/xibe xibe-macos-x86_64
+      - name: Verify portability (no Homebrew dylibs)
+        run: |
+          otool -L xibe-macos-x86_64
+          if otool -L xibe-macos-x86_64 | grep -qE '/opt/homebrew|/usr/local'; then
+            echo "::error::binary links Homebrew dylibs — not portable"; exit 1
+          fi
+      - name: Runtime smoke test (launch + DNS resolves)
+        run: |
+          chmod +x xibe-macos-x86_64
+          ./xibe-macos-x86_64 --version
+          cat > /tmp/dnsprobe.c <<'EOF'
+          #include <netdb.h>
+          #include <stdio.h>
+          int main(void) {
+            struct addrinfo hints = {0}, *res = 0;
+            hints.ai_socktype = SOCK_STREAM;
+            int rc = getaddrinfo("api.anthropic.com", "443", &hints, &res);
+            if (rc != 0) { fprintf(stderr, "getaddrinfo: %s\n", gai_strerror(rc)); return 1; }
+            freeaddrinfo(res);
+            return 0;
+          }
+          EOF
+          cc /tmp/dnsprobe.c -o /tmp/dnsprobe && /tmp/dnsprobe \
+            && echo "DNS resolves OK" \
+            || { echo "::error::host getaddrinfo failed (network?); skipping non-fatally"; }
+      - name: Upload to release
+        run: |
+          # release.yml creates the release within a minute of the tag and
+          # this build takes over an hour, so it is there. Wait if it isn't.
+          for i in $(seq 1 40); do
+            gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 && break
+            sleep 15
+          done
+          gh release upload "$TAG" xibe-macos-x86_64 --clobber --repo "$GITHUB_REPOSITORY"
+
+  # The binary is on the release; now the two things that name it by hash.
+  finish:
+    name: checksum + homebrew
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Let the main release run finish first
+        # release.yml rewrites SHA256SUMS from the assets it finds, twice. If
+        # this job wrote its line in between, the later rewrite could drop
+        # it (it downloads before we upload). So go after it. With a warm
+        # compiler cache the two take about as long; otherwise there is
+        # nothing to wait for. Bounded: after two hours go ahead anyway.
+        run: |
+          for i in $(seq 1 240); do
+            busy=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow release.yml \
+                     --branch "$TAG" --limit 20 --json status \
+                     --jq '[.[] | select(.status != "completed")] | length' 2>/dev/null || echo 0)
+            [ "${busy:-0}" -eq 0 ] && break
+            sleep 30
+          done
+      - name: Add the binary to SHA256SUMS
+        run: |
+          set -eu
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" \
+            --pattern 'xibe-macos-x86_64' --pattern 'SHA256SUMS' --clobber
+          grep -v ' xibe-macos-x86_64$' SHA256SUMS > sums.new || true
+          sha256sum xibe-macos-x86_64 >> sums.new
+          sort -k2 sums.new > SHA256SUMS
+          for attempt in 1 2 3; do
+            gh release delete-asset "$TAG" SHA256SUMS --yes --repo "$GITHUB_REPOSITORY" 2>/dev/null || true
+            if gh release upload "$TAG" SHA256SUMS --clobber --repo "$GITHUB_REPOSITORY"; then
+              exit 0
+            fi
+            echo "upload attempt $attempt failed (asset race); retrying in 5s" >&2
+            sleep 5
+          done
+          echo "::error::failed to upload SHA256SUMS after 3 attempts"; exit 1
+      - name: Re-pin the Homebrew formula
+        # reconcile-manifests renders every manifest from SHA256SUMS; with
+        # this binary's line in it the formula gets its Intel mac block.
+        run: gh workflow run reconcile-manifests.yml --repo "$GITHUB_REPOSITORY" --ref master -f tag="$TAG"

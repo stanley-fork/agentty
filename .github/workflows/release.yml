@@ -9,10 +9,12 @@ name: release
 #   • pushing a tag `vX.Y.Z`         → builds that tag, publishes the release
 #   • manual run (workflow_dispatch) → builds the chosen ref, publishes `tag`
 #
-# Artifacts: xibe-linux-{x86_64,aarch64,i686}, xibe-macos-{arm64,x86_64},
+# Artifacts: xibe-linux-{x86_64,aarch64,i686}, xibe-macos-arm64,
 # xibe-windows-x86_64.exe, xibe-windows-x86_64.msi (signed installer),
 # xibe_<v>_{amd64,arm64}.deb, xibe-<v>-1.{x86_64,aarch64}.rpm,
 # xibe-bin-<v>-1-x86_64.pkg.tar.zst, xibe-<v>.tar.gz, SHA256SUMS.
+# xibe-macos-x86_64 is release-macos-intel.yml's: same tag, its own run,
+# hours slower, and nothing here waits for it.
 #
 # Downstream publishing (all gated on a real tag + a per-target secret; each
 # skips silently when its secret is absent):
@@ -639,18 +641,16 @@ jobs:
         shell: bash
         run: gh release upload "$TAG" xibe-windows-x86_64.exe xibe-windows-x86_64.msi --clobber
 
+  # Apple Silicon only. The Intel binary is built by its own workflow
+  # (release-macos-intel.yml): Homebrew has no Intel bottle for gcc 16, so
+  # that leg can take four hours, and as a matrix leg here it held back
+  # everything behind `needs: build-macos` -- the final checksums, Homebrew,
+  # Scoop, AUR, winget and the release gate all waited on it. Nothing in this
+  # file waits for, reads or checks the Intel binary.
   build-macos:
-    name: macos ${{ matrix.arch }}
+    name: macos arm64
     needs: prepare
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: arm64
-            runner: macos-15         # Apple Silicon
-          - arch: x86_64
-            runner: macos-15-intel   # Intel (macos-13 retired)
-    runs-on: ${{ matrix.runner }}
+    runs-on: macos-15
     env:
       TAG: ${{ needs.prepare.outputs.tag }}
     steps:
@@ -666,35 +666,6 @@ jobs:
             sleep $((attempt * 10))
           done
           git submodule update --init --recursive --force
-      - name: Intel Homebrew cache key
-        # Homebrew has no Intel bottle for gcc 16: building it is 2h+. The
-        # nightly's brew-intel-cache job builds it on master and saves it;
-        # here we only restore. A miss (formula just bumped) falls back to
-        # building, as before.
-        if: matrix.arch == 'x86_64'
-        id: brewkey
-        run: |
-          brew update --quiet
-          v=$(brew info --json=v2 gcc openssl@3 | jq -r '[.formulae[] | .name + "-" + .versions.stable] | join("_")')
-          echo "key=brew-intel-v1-$v" >> "$GITHUB_OUTPUT"
-      - name: Restore Intel Homebrew compilers
-        if: matrix.arch == 'x86_64'
-        id: brewcache
-        uses: actions/cache/restore@v4
-        with:
-          path: |
-            /usr/local/Cellar/gcc
-            /usr/local/Cellar/openssl@3
-          key: ${{ steps.brewkey.outputs.key }}
-      - name: Link restored kegs
-        # The cache holds only the two kegs that have no bottle; their
-        # dependencies (gmp, mpfr, libmpc, isl, ...) do have bottles.
-        if: steps.brewcache.outputs.cache-hit == 'true'
-        env:
-          HOMEBREW_NO_AUTO_UPDATE: "1"
-        run: |
-          brew install --only-dependencies gcc openssl@3
-          brew link --overwrite gcc openssl@3
       - name: Install deps (Homebrew)
         # GCC, NOT AppleClang: xibe + maya require C++26 (std::expected,
         # std::format) requested via CMake's cxx_std_26 compile feature, which
@@ -745,11 +716,11 @@ jobs:
           # `strip -x` keeps the global/indirect symbols the dynamic linker
           # needs while still dropping the bulk of the symbol table.
           strip -x build/xibe
-          cp build/xibe xibe-macos-${{ matrix.arch }}
+          cp build/xibe xibe-macos-arm64
       - name: Verify portability (no Homebrew dylibs)
         run: |
-          otool -L xibe-macos-${{ matrix.arch }}
-          if otool -L xibe-macos-${{ matrix.arch }} | grep -qE '/opt/homebrew|/usr/local'; then
+          otool -L xibe-macos-arm64
+          if otool -L xibe-macos-arm64 | grep -qE '/opt/homebrew|/usr/local'; then
             echo "::error::binary links Homebrew dylibs — not portable"; exit 1
           fi
       - name: Runtime smoke test (launch + DNS resolves)
@@ -760,8 +731,8 @@ jobs:
         # binary. `--version` proves it launches; a real DNS lookup through
         # the SAME libSystem path the app uses proves name resolution works.
         run: |
-          chmod +x xibe-macos-${{ matrix.arch }}
-          ./xibe-macos-${{ matrix.arch }} --version
+          chmod +x xibe-macos-arm64
+          ./xibe-macos-arm64 --version
           # Exercise getaddrinfo() via a throwaway C probe linked the same way
           # the binary resolves names (libSystem/libinfo). If the toolchain or
           # strip step breaks resolver dispatch, THIS is where it surfaces —
@@ -782,7 +753,7 @@ jobs:
             && echo "DNS resolves OK" \
             || { echo "::error::host getaddrinfo failed (network?); skipping non-fatally"; }
       - name: Upload to release
-        run: gh release upload "$TAG" xibe-macos-${{ matrix.arch }} --clobber
+        run: gh release upload "$TAG" xibe-macos-arm64 --clobber
 
   # x86_64 packages — deb (amd64) / rpm (x86_64) / Arch (x86_64). Needs only
   # the x86 build, so it publishes ~5 min in without waiting on aarch64.
@@ -1077,14 +1048,24 @@ jobs:
           # formula whose sha256 was the error message.
           LX=$(sum_for xibe-linux-x86_64)
           LA=$(sum_for xibe-linux-aarch64)
-          MX=$(sum_for xibe-macos-x86_64)
           MA=$(sum_for xibe-macos-arm64)
+          # The Intel mac binary comes from its own workflow, hours later.
+          # Until it is on the release the formula leaves Intel macs out;
+          # that workflow re-pins the formula when its binary lands.
+          cp packaging/homebrew/xibe.rb xibe.rb.in
+          if awk '$2=="xibe-macos-x86_64" {f=1} END {exit !f}' SHA256SUMS; then
+            MX=$(sum_for xibe-macos-x86_64)
+          else
+            MX=""
+            echo "::notice::xibe-macos-x86_64 is not on the release yet; the formula covers Intel macs once it is"
+            sed -e '/on_intel do/{N;/xibe-macos-x86_64/{N;N;d;};}' packaging/homebrew/xibe.rb > xibe.rb.in
+          fi
           sed -e "s/^  version \".*\"/  version \"$V\"/" \
               -e "s|@LINUX_X86_64_SHA256@|$LX|g" \
               -e "s|@LINUX_AARCH64_SHA256@|$LA|g" \
               -e "s|@MACOS_X86_64_SHA256@|$MX|g" \
               -e "s|@MACOS_ARM64_SHA256@|$MA|g" \
-              packaging/homebrew/xibe.rb > xibe.rb
+              xibe.rb.in > xibe.rb
           if grep -q -E '::error::|@[A-Z0-9_]+_SHA256@' xibe.rb; then
             echo "::error::formula has unresolved hashes; not publishing"; exit 1
           fi
@@ -1755,11 +1736,12 @@ jobs:
           assets=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets -q '.assets[].name' 2>/dev/null || true)
           echo "$assets"
           for a in xibe-linux-x86_64 xibe-linux-aarch64 xibe-linux-i686 \
-                   xibe-macos-arm64 xibe-macos-x86_64 \
+                   xibe-macos-arm64 \
                    xibe-windows-x86_64.exe xibe-windows-x86_64.msi \
                    SHA256SUMS; do
             if echo "$assets" | grep -qx "$a"; then ok "release asset $a"; else bad "release missing asset: $a"; fi
           done
+          # xibe-macos-x86_64 is release-macos-intel.yml's to ship and check.
           echo "::endgroup::"
 
           # ---- 2. Homebrew tap: formula pins this version ----

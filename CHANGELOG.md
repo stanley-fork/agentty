@@ -4,6 +4,14 @@ All notable changes to xibe (called agentty up to 0.9.77). Versions follow [SemV
 
 ## [Unreleased]
 
+### Changed
+- **A release no longer waits for the Intel Mac build.** That binary takes
+  up to four hours longer than the rest, and Homebrew, Scoop, AUR and
+  winget all waited for it. It is built by its own workflow now: every
+  other platform ships as soon as it is built, and `xibe-macos-x86_64`,
+  its checksum and the Homebrew formula's Intel Mac entry follow when it
+  is done.
+
 ## [0.9.84] - 2026-12-24
 
 ### Added

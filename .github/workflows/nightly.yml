@@ -295,12 +295,15 @@ jobs:
   # stalled the v0.9.75 release's Intel leg. Actions caches are scoped to the
   # ref that wrote them, and a release runs on a tag, so the release can't
   # warm its own cache for the next tag. This job runs on master, where every
-  # ref can read what it saves; release.yml only restores. Content-addressed
+  # that here — release-macos-intel.yml only restores. Content-addressed
   # key (formula versions), so prune-caches never touches it.
   brew-intel-cache:
     name: Intel Homebrew cache (gcc, openssl)
     runs-on: macos-15-intel
     timeout-minutes: 300
+    # Slow (hours when it builds) and only a cache for release-macos-intel:
+    # its result is its own. A failure shows on the job, not on the nightly.
+    continue-on-error: true
     steps:
       - name: Key = formula versions
         id: key
