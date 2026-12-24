@@ -13,14 +13,30 @@ All notable changes to xibe (called agentty up to 0.9.77). Versions follow [SemV
   is done.
 
 ### Fixed
+- **Download links work while a release is building.** A new release was
+  marked latest the moment it was created, an hour or more before its
+  binaries were on it, so `releases/latest/download/…` (the Windows
+  installer, the `.deb`, `.rpm` and raw-binary commands) returned 404
+  until the builds finished. It becomes latest once the binaries are up.
 - **`xibe update` no longer overwrites a Homebrew install.** The binary
   under Homebrew's Cellar was replaced in place, and `brew` went on
   reporting the version it had installed. xibe now says to run
   `brew upgrade xibe`, as it already did for system packages and nix.
+- **Updating over a slow connection finishes.** The whole download had two
+  minutes, which a link under a few hundred KB/s could never meet, and
+  each launch started it again. It now has thirty minutes and stops only
+  when nothing has arrived for a minute.
 - **The installer doesn't install what it couldn't check.** `install.sh`
   carried on when the release had no `SHA256SUMS`, no line for the file, or
   the machine had no hashing tool. It stops now; `--no-verify`, which the
-  docs listed and the script rejected, installs anyway.
+  docs listed and the script rejected, installs anyway. `install.ps1` did
+  the same whenever GitHub's API was rate limited; it reads the release's
+  `SHA256SUMS` instead before giving up.
+- **The Windows installer updates a running xibe and leaves your terminal
+  open.** Replacing `xibe.exe` failed while xibe was running, and any
+  failure closed the PowerShell window it was pasted into. On Windows,
+  `xibe update` now names the command for each way of installing instead
+  of pointing script installs at the `.msi`, which made a second copy.
 - **A failed install leaves the working xibe alone.** The download is run
   before it replaces anything; the old binary used to be overwritten first
   and deleted when the new one wouldn't start.

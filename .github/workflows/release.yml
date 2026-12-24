@@ -122,9 +122,18 @@ jobs:
           else
             echo "See [CHANGELOG.md](https://github.com/xibe-ai/xibe/blob/master/CHANGELOG.md)." > notes.md
           fi
+          # Not "latest" yet. The release goes up with only its tarball and
+          # the binaries land over the next hour or more; while it was latest
+          # from this first minute, every releases/latest/download/<binary>
+          # link (install.ps1, the README's curl lines, the .deb and .rpm
+          # links) was a 404 until the builds finished. checksums-final
+          # marks it latest once the binaries are on it. A re-run of a
+          # release that already is latest leaves it so.
+          latest_flag="--latest=false"
+          [ "$(gh release view --json tagName -q .tagName 2>/dev/null || true)" = "$TAG" ] && latest_flag=""
           gh release view "$TAG" >/dev/null 2>&1 \
-            || gh release create "$TAG" --title "$TAG" --notes-file notes.md
-          gh release edit "$TAG" --draft=false --prerelease=false --notes-file notes.md
+            || gh release create "$TAG" --title "$TAG" --notes-file notes.md $latest_flag
+          gh release edit "$TAG" --draft=false --prerelease=false --notes-file notes.md $latest_flag
           pipx run git-archive-all "xibe-${V}.tar.gz"
           gh release upload "$TAG" "xibe-${V}.tar.gz" --clobber
 
@@ -882,7 +891,13 @@ jobs:
       - name: Download release assets, hash, re-upload
         run: |
           mkdir -p dist && cd dist
-          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern '*' --skip-existing || true
+          # A download that fails part-way must not be hashed as if it were
+          # everything: the files it missed would silently lose their lines.
+          for attempt in 1 2 3; do
+            gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern '*' --skip-existing && break
+            [ "$attempt" = 3 ] && { echo "::error::could not download the release assets"; exit 1; }
+            sleep 15
+          done
           # No agentty-<os>-<arch> copies here any more. Builds from before
           # the rename (<= 0.9.78) never look at this repo: they ask the API
           # about agentty-org/agentty (or 1ay1/agentty, <= 0.9.28), which for
@@ -930,7 +945,11 @@ jobs:
       - name: Download release assets, hash, re-upload
         run: |
           mkdir -p dist && cd dist
-          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern '*' --skip-existing || true
+          for attempt in 1 2 3; do
+            gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern '*' --skip-existing && break
+            [ "$attempt" = 3 ] && { echo "::error::could not download the release assets"; exit 1; }
+            sleep 15
+          done
           # No agentty-* copies (see checksums above).
           rm -f agentty-*
           # Never hash the checksum file itself into itself.
@@ -938,15 +957,36 @@ jobs:
           sha256sum -- * > SHA256SUMS
           # Delete-then-upload with retry, so a transient asset-name collision
           # ("HTTP 422 ReleaseAsset.name already exists") self-heals.
+          uploaded=0
           for attempt in 1 2 3; do
             gh release delete-asset "$TAG" SHA256SUMS --yes 2>/dev/null || true
             if gh release upload "$TAG" SHA256SUMS --clobber; then
-              exit 0
+              uploaded=1; break
             fi
             echo "upload attempt $attempt failed (asset race); retrying in 5s" >&2
             sleep 5
           done
-          echo "::error::failed to upload SHA256SUMS after 3 attempts"; exit 1
+          [ "$uploaded" = 1 ] || { echo "::error::failed to upload SHA256SUMS after 3 attempts"; exit 1; }
+
+          # The binaries are on the release: now it can be "latest" (see
+          # prepare). Only when every core platform is there, and only when
+          # this is the newest version, so rebuilding an old tag never
+          # points releases/latest backwards.
+          missing=""
+          for a in xibe-linux-x86_64 xibe-linux-aarch64 xibe-macos-arm64 \
+                   xibe-windows-x86_64.exe xibe-windows-x86_64.msi; do
+            [ -f "$a" ] || missing="$missing $a"
+          done
+          newest=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 50 \
+                     --exclude-drafts --exclude-pre-releases --json tagName -q '.[].tagName' \
+                   | sort -V | tail -n1)
+          if [ -n "$missing" ]; then
+            echo "::error::not marking $TAG latest, it is missing:$missing"; exit 1
+          elif [ "$newest" != "$TAG" ]; then
+            echo "::notice::$TAG is not the newest release ($newest); latest is left alone"
+          else
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --latest
+          fi
 
   # Alpine .apk — built inside an Alpine container with abuild, attached to the
   # release so users can `apk add ./xibe-*.apk` before the aports APKBUILD is
@@ -1774,6 +1814,16 @@ jobs:
             if echo "$assets" | grep -qx "$a"; then ok "release asset $a"; else bad "release missing asset: $a"; fi
           done
           # xibe-macos-x86_64 is release-macos-intel.yml's to ship and check.
+          # The release is created not-latest and marked latest by
+          # checksums-final; if that never happened, releases/latest still
+          # serves the previous version.
+          latest=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName -q .tagName 2>/dev/null || true)
+          newest=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 50 \
+                     --exclude-drafts --exclude-pre-releases --json tagName -q '.[].tagName' \
+                   | sort -V | tail -n1)
+          if [ "$latest" = "$TAG" ]; then ok "release is marked latest"
+          elif [ "$newest" != "$TAG" ]; then ok "older tag; latest stays $latest"
+          else bad "release $TAG is not marked latest (latest is $latest)"; fi
           echo "::endgroup::"
 
           # ---- 2. Homebrew tap: formula pins this version ----

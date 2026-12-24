@@ -30,7 +30,9 @@ $Repo = "xibe-ai/xibe"
 function Info($m) { Write-Host ":: $m" -ForegroundColor Blue }
 function Ok($m)   { Write-Host "$([char]0x2713) $m" -ForegroundColor Green }
 function Warn($m) { Write-Host "! $m" -ForegroundColor Yellow }
-function Die($m)  { Write-Host "x install.ps1: $m" -ForegroundColor Red; exit 1 }
+# throw, not exit: under `irm | iex` this script runs in the caller's own
+# session, and `exit` closed their terminal along with the message.
+function Die($m)  { Write-Host "x install.ps1: $m" -ForegroundColor Red; throw "install.ps1: $m" }
 
 # --- detect arch -------------------------------------------------------------
 if ($env:PROCESSOR_ARCHITECTURE -eq "ARM64") {
@@ -77,9 +79,24 @@ if ($NoVerify) {
         if ($a -and $a.digest) { $expected = ($a.digest -replace '^sha256:', '') }
     } catch { $expected = $null }
 
+    # The API is rate limited per address. The release's own SHA256SUMS
+    # needs no API call, so a busy office network still gets a check.
+    if (-not $expected) {
+        try {
+            $sums = (Invoke-WebRequest -Uri "$base/SHA256SUMS" -UseBasicParsing).Content
+            if ($sums -is [byte[]]) { $sums = [System.Text.Encoding]::UTF8.GetString($sums) }
+            foreach ($line in ($sums -split "`n")) {
+                $parts = $line.Trim() -split '\s+'
+                if ($parts.Count -ge 2 -and $parts[1].TrimStart('*') -eq $asset) { $expected = $parts[0]; break }
+            }
+        } catch { $expected = $null }
+    }
+
     $actual = (Get-FileHash -Algorithm SHA256 -Path $tmp).Hash.ToLower()
     if (-not $expected) {
-        Warn "no published checksum for '$asset' - skipping verification"
+        # A download that cannot be checked is not installed.
+        Remove-Item $tmp -Force -ErrorAction SilentlyContinue
+        Die "no published checksum for '$asset' - nothing installed. Re-run with -NoVerify to install it unchecked."
     } elseif ($expected.ToLower() -eq $actual) {
         Ok "checksum verified"
     } else {
@@ -103,7 +120,15 @@ $prior = $null
 if (Test-Path $dest)          { $prior = VersionOf $dest }
 elseif (Test-Path $legacyExe) { $prior = VersionOf $legacyExe }
 
+# Windows will not overwrite an xibe.exe that is running, but it will rename
+# one: move the old file aside so an update works with xibe still open.
+$old = "$dest.old"
+Remove-Item $old -Force -ErrorAction SilentlyContinue
+if (Test-Path $dest) {
+    try { Move-Item -Force -Path $dest -Destination $old } catch {}
+}
 Move-Item -Force -Path $tmp -Destination $dest
+Remove-Item $old -Force -ErrorAction SilentlyContinue
 # The old command name, beside the new one (a copy: symlinks need admin).
 Copy-Item -Force -Path $dest -Destination (Join-Path $bindir "agentty.exe")
 # An install from before the rename sits on PATH under its own directory;

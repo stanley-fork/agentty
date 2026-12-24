@@ -59,7 +59,8 @@ struct HttpResult { int status = 0; std::string body; std::string err; std::stri
 
 HttpResult https_get(std::string_view host, std::string_view path,
                      std::size_t max_bytes,
-                     const std::function<void(std::size_t, std::size_t)>& progress = {}) {
+                     const std::function<void(std::size_t, std::size_t)>& progress = {},
+                     bool binary = false) {
     HttpResult r;
     http::Request req;
     req.method = http::HttpMethod::Get;
@@ -74,6 +75,14 @@ HttpResult https_get(std::string_view host, std::string_view path,
     http::Timeouts tos;
     tos.connect = std::chrono::milliseconds(8'000);
     tos.total   = std::chrono::milliseconds(120'000);
+    // The binary is tens of megabytes. Two minutes for all of it fails every
+    // time on a link slower than a few hundred KB/s, and the next launch
+    // starts the same doomed download again. What should end a download is
+    // a link that has gone quiet, not one that is slow.
+    if (binary) {
+        tos.total = std::chrono::minutes(30);
+        tos.idle  = std::chrono::seconds(60);
+    }
     auto resp = http::default_client(::xibe::IoAccess::grant()).send(req, tos);
     if (!resp) { r.err = resp.error().render(); return r; }
     r.status = resp->status;
@@ -310,8 +319,13 @@ std::string_view build_wait_hint() {
 
 bool self_update_possible(std::string& reason) {
 #if MAYA_OS_WINDOWS
-    reason = "self-update is not supported on Windows yet — download the "
-             "installer from https://github.com/xibe-ai/xibe/releases";
+    // Each Windows channel installs to its own directory, so the advice is
+    // "the way you installed": the .msi on top of a script install makes a
+    // second copy that loses on PATH, and the old one keeps running.
+    reason = "self-update is not supported on Windows yet \xe2\x80\x94 update the way "
+             "you installed: `irm https://xibe.ai/install.ps1 | iex`, "
+             "`scoop update xibe`, or the .msi from "
+             "https://github.com/xibe-ai/xibe/releases";
     return false;
 #else
 #ifndef NDEBUG
@@ -372,7 +386,7 @@ std::string perform_update(
                        vtag + "/" + asset;
     HttpResult r;
     for (int hop = 0; hop < 4; ++hop) {
-        r = https_get(host, path, 512ull * 1024 * 1024, progress);
+        r = https_get(host, path, 512ull * 1024 * 1024, progress, /*binary=*/true);
         if (!r.err.empty()) return "download failed: " + r.err;
         if (r.status == 301 || r.status == 302 || r.status == 307
             || r.status == 308) {
