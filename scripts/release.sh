@@ -534,9 +534,11 @@ if [ "$HOST_OS" = linux ] && [ -n "$linux_x64" ] && [ -n "$linux_arm" ]; then
     ok "packaging/default.nix (nix)"
 fi
 
-# Snap manifest — version rewritten from central VERSION.
-if [ "$HOST_OS" = linux ]; then
+# Snap manifest — version and per-arch sha256 pinned from SHA256SUMS.
+if [ "$HOST_OS" = linux ] && [ -n "$linux_x64" ] && [ -n "$linux_arm" ]; then
     sed -e "s/@VERSION@/$VERSION/g" \
+        -e "s|@LINUX_X86_64_SHA256@|$linux_x64|g" \
+        -e "s|@LINUX_AARCH64_SHA256@|$linux_arm|g" \
         "$root/packaging/snap/snapcraft.yaml.in" > "$pkgdir/snapcraft.yaml"
     ok "packaging/snapcraft.yaml (snap)"
 fi
@@ -561,6 +563,19 @@ ls -lh "$dist" | grep -v '^total' | grep -v '^d' | awk '{print "    " $9 "  " $5
 # but never deletes siblings, so cross-OS runs accrete cleanly on one release).
 if [ "$UPLOAD" -eq 1 ]; then
     hr "final upload sweep for $TAG ($HOST_OS)"
+    # SHA256SUMS is one asset for every platform, and this host only has its
+    # own files. Uploading that as-is replaced the release's full listing
+    # with a partial one, and install.sh then refused every platform whose
+    # line was gone. Keep the lines already published for files this host
+    # did not just build.
+    if gh release download "$TAG" --repo xibe-ai/xibe --pattern SHA256SUMS \
+            --output "$dist/SHA256SUMS.published" --clobber >/dev/null 2>&1; then
+        awk 'NR == FNR { mine[$2] = 1; print; next } !($2 in mine)' \
+            "$dist/SHA256SUMS" "$dist/SHA256SUMS.published" | sort -k2 > "$dist/SHA256SUMS.merged"
+        mv "$dist/SHA256SUMS.merged" "$dist/SHA256SUMS"
+        ok "SHA256SUMS merged with the published one ($(grep -c . "$dist/SHA256SUMS") files)"
+    fi
+    rm -f "$dist/SHA256SUMS.published"
     case "$HOST_OS" in
         linux)
             assets=$(ls \

@@ -1069,7 +1069,14 @@ jobs:
               -e "s|@LINUX_X86_64_SHA256@|$x64|g" \
               -e "s|@LINUX_AARCH64_SHA256@|$arm|g" \
               packaging/nix/default.nix > out/default.nix
-          sed -e "s/@VERSION@/$V/g" packaging/snap/snapcraft.yaml.in > out/snapcraft.yaml
+          sed -e "s/@VERSION@/$V/g" \
+              -e "s|@LINUX_X86_64_SHA256@|$x64|g" \
+              -e "s|@LINUX_AARCH64_SHA256@|$arm|g" \
+              packaging/snap/snapcraft.yaml.in > out/snapcraft.yaml
+          # A placeholder left in any of them is a manifest that cannot build.
+          if grep -n '@[A-Z0-9_]*@' out/default.nix out/snapcraft.yaml; then
+            echo "::error::a manifest still has a placeholder"; exit 1
+          fi
           cp packaging/gentoo/xibe-9999.ebuild "out/xibe-$V.ebuild"
           gh release upload "$TAG" out/default.nix out/snapcraft.yaml out/xibe-*.ebuild --clobber
 
@@ -1693,10 +1700,13 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends dpkg-dev apt-utils gnupg
 
-          # Pull EVERY published .deb (all versions, both arches) so the index
-          # covers the full history, not just this release.
+          # The newest ten releases, both arches. Every release ever does not
+          # fit: a .deb is ~11 MB, so a hundred of them in two arches is over
+          # 2 GB, past both the 1 GB a Pages site may be and what one push
+          # may carry. Ten is ~220 MB and still lets apt pin back a version.
           mkdir -p work/pool
-          for tag in $(gh release list --repo "$GITHUB_REPOSITORY" --limit 100 \
+          for tag in $(gh release list --repo "$GITHUB_REPOSITORY" --limit 10 \
+                         --exclude-drafts --exclude-pre-releases \
                          --json tagName -q '.[].tagName'); do
             gh release download "$tag" --repo "$GITHUB_REPOSITORY" \
               --pattern 'xibe_*_*.deb' --dir work/pool --skip-existing || true

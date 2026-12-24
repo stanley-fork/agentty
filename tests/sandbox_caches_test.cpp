@@ -16,6 +16,9 @@
 #include "agtest.hpp"
 
 #include "xibe/tool/util/sandbox_caches.hpp"
+#include "xibe/tool/util/sandbox_git_identity.hpp"
+
+#include <fstream>
 
 namespace sc = xibe::tools::util::sandbox_caches;
 namespace fs = std::filesystem;
@@ -46,6 +49,39 @@ fs::path temp_root(const char* tag) {
 }
 
 }  // namespace
+
+TEST_CASE("git identity file: written inside the workspace, never through a symlink") {
+    using xibe::tools::util::sandbox::write_git_identity_file;
+    const std::string body = "[user]\n\tname = \"A\"\n";
+    const fs::path root = temp_root("gitid");
+    const fs::path ws = root / "ws", outside = root / "outside";
+    fs::create_directories(ws);
+    fs::create_directories(outside);
+
+    // The plain case: the file appears where the sandbox is told to look.
+    auto f = write_git_identity_file(ws.string(), body);
+    REQUIRE(f);
+    CHECK(fs::path{*f} == ws / ".xibe" / "cache" / "git-identity");
+    std::ifstream in{*f, std::ios::binary};
+    const std::string wrote((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    CHECK(wrote == body);
+    CHECK_FALSE(write_git_identity_file(ws.string(), ""));
+
+    // A sandboxed command swapped the cache directory for a link out.
+    fs::remove_all(ws / ".xibe" / "cache");
+    fs::create_directory_symlink(outside, ws / ".xibe" / "cache");
+    CHECK_FALSE(write_git_identity_file(ws.string(), body));
+    CHECK(fs::is_empty(outside));
+
+    // Or `.xibe` itself: not even the directory is made on the other side.
+    fs::remove_all(ws / ".xibe");
+    fs::create_directory_symlink(outside, ws / ".xibe");
+    CHECK_FALSE(write_git_identity_file(ws.string(), body));
+    CHECK(fs::is_empty(outside));
+
+    std::error_code ec;
+    fs::remove_all(root, ec);
+}
 
 TEST_CASE("sandbox caches: where the parent directory lives") {
     CHECK(sc::base_dir(nullptr, nullptr, "/home/u") == fs::path{"/home/u/.cache/xibe/sandbox"});

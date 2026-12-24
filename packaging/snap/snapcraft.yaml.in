@@ -1,7 +1,8 @@
 # snap/snapcraft.yaml.in — xibe as a snap.
 #
-# @VERSION@ is rewritten from CMakeLists.txt (project VERSION) by
-# scripts/release.sh — this file is a TEMPLATE; do not hardcode the version.
+# @VERSION@ and the two @LINUX_*_SHA256@ are rewritten by the release
+# (scripts/release.sh, release.yml) — this file is a TEMPLATE; do not
+# hardcode them.
 #
 # Build:   snapcraft            (produces xibe_<ver>_<arch>.snap)
 # Publish: snapcraft upload --release=stable xibe_<ver>_amd64.snap
@@ -35,17 +36,19 @@ architectures:
 apps:
   xibe:
     command: bin/xibe
-    environment:
-      TERM: xterm-256color
 
 parts:
   xibe:
-    plugin: dump
-    # $CRAFT_ARCH_TRIPLET_BUILD_FOR-free: map snap arch → release asset name.
-    source: https://github.com/xibe-ai/xibe/releases/download/v@VERSION@/xibe-linux-x86_64
-    source-type: file
-    organize:
-      xibe-linux-x86_64: bin/xibe
+    plugin: nil
+    build-packages: [curl]
+    # The release binary for the arch being built, held to its recorded hash.
     override-build: |
-      craftctl default
-      chmod 0755 $CRAFT_PART_INSTALL/bin/xibe
+      case "$CRAFT_ARCH_BUILD_FOR" in
+        amd64) asset=xibe-linux-x86_64;  sum=@LINUX_X86_64_SHA256@ ;;
+        arm64) asset=xibe-linux-aarch64; sum=@LINUX_AARCH64_SHA256@ ;;
+        *) echo "no xibe binary for $CRAFT_ARCH_BUILD_FOR" >&2; exit 1 ;;
+      esac
+      curl -fsSL --retry 3 -o xibe \
+        "https://github.com/xibe-ai/xibe/releases/download/v@VERSION@/$asset"
+      echo "$sum  xibe" | sha256sum -c -
+      install -Dm0755 xibe "$CRAFT_PART_INSTALL/bin/xibe"

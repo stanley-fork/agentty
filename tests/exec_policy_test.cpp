@@ -172,6 +172,21 @@ TEST_CASE("exec: output printed before the exit survives it") {
     CHECK_FALSE(r.ok());
 }
 
+#if !MAYA_OS_WINDOWS
+TEST_CASE("exec: a writer left behind by an exited command does not hold the call") {
+    // The leader is gone; `yes` still fills the pipe as fast as it is read.
+    // Draining "until empty" after the exit then never ends.
+    const auto t0 = std::chrono::steady_clock::now();
+    auto r = sh("yes spin & exit 0", {.idle = 30s, .wall = 60s});
+    const auto elapsed = std::chrono::steady_clock::now() - t0;
+
+    const auto* e = std::get_if<mt::Exited>(&r.outcome);
+    REQUIRE(e);
+    CHECK(e->code == 0);
+    CHECK_MESSAGE(elapsed < 20s, "the exit ends the call, not the last writer");
+}
+#endif
+
 TEST_CASE("exec: a program that never ran is not a program that failed") {
     // The distinction a bare exit code cannot express, and the reason the
     // outcome is a sum. "127" could be the shell's not-found or the

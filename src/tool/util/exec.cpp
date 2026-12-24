@@ -381,14 +381,24 @@ std::size_t write_ready(pf::borrowed_handle h, const char* buf, std::size_t len,
 #endif
 }
 
-/// Read everything currently available. Never blocks: the handles are
-/// non-blocking and we only get here because the reactor said ready.
-/// `closed` (optional) is set when the writer has closed the pipe.
+/// Read what is currently available, up to `budget` bytes per call. Never
+/// blocks: the handles are non-blocking and we only get here because the
+/// reactor said ready. `closed` (optional) is set when the writer has
+/// closed the pipe.
+///
+/// The budget is what makes this return. A writer as fast as the reader
+/// (`yes`) keeps the pipe non-empty, so "until empty" was "until it stops":
+/// the loop never got back to its clocks, a session's chunk grew without
+/// limit, and after a command exited leaving such a writer behind the last
+/// drain never ended. The reactor is level-triggered, so what is left is
+/// reported again on the next wait. The budget exceeds any pipe's capacity,
+/// so the drain after an exit still takes everything the pipe held.
+inline constexpr std::size_t kDrainBudget = 4u * 1024u * 1024u;
 std::size_t drain_into(pf::borrowed_handle h, std::string& out, std::size_t cap,
                        bool& truncated, bool* closed = nullptr) {
     char buf[64 * 1024];
     std::size_t got = 0;
-    for (;;) {
+    while (got < kDrainBudget) {
         bool eof = false;
         const auto n = read_ready(h, buf, sizeof buf, eof);
         if (eof && closed) *closed = true;

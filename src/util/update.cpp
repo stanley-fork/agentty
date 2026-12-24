@@ -368,6 +368,27 @@ bool self_update_possible(std::string& reason) {
 #endif
 }
 
+std::string sha256_from_sums(std::string_view sums, std::string_view asset) {
+    while (!sums.empty()) {
+        const auto nl = sums.find('\n');
+        std::string_view line = sums.substr(0, nl);
+        sums = nl == std::string_view::npos ? std::string_view{} : sums.substr(nl + 1);
+        if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
+        // `<64 hex><space><space or *><name>`, as sha256sum writes it.
+        if (line.size() < 67 || line[64] != ' ') continue;
+        std::string_view name = line.substr(66);
+        if (line[65] != ' ' && line[65] != '*') continue;
+        if (name != asset) continue;
+        std::string hex{line.substr(0, 64)};
+        for (auto& c : hex) {
+            if (!std::isxdigit(static_cast<unsigned char>(c))) return {};
+            c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        }
+        return hex;
+    }
+    return {};
+}
+
 std::string perform_update(
     const std::string& tag,
     const std::function<void(std::size_t, std::size_t)>& progress,
@@ -381,23 +402,45 @@ std::string perform_update(
     const std::string vtag = tag.starts_with("v") ? tag : "v" + tag;
 
     // GitHub's stable download URL 302s to a CDN; follow up to 4 hops.
-    std::string host = "github.com";
-    std::string path = "/" + std::string{kRepo} + "/releases/download/" +
-                       vtag + "/" + asset;
-    HttpResult r;
-    for (int hop = 0; hop < 4; ++hop) {
-        r = https_get(host, path, 512ull * 1024 * 1024, progress, /*binary=*/true);
-        if (!r.err.empty()) return "download failed: " + r.err;
-        if (r.status == 301 || r.status == 302 || r.status == 307
-            || r.status == 308) {
-            auto [h, p] = split_url(r.location, host);
-            if (h.empty()) return "download failed: bad redirect";
-            host = std::move(h);
-            path = std::move(p);
-            continue;
+    const std::string base = "/" + std::string{kRepo} + "/releases/download/" + vtag + "/";
+    const std::function<void(std::size_t, std::size_t)> quiet;
+    auto fetch = [&](const std::string& file, std::size_t cap, bool binary) {
+        std::string host = "github.com";
+        std::string path = base + file;
+        HttpResult r;
+        for (int hop = 0; hop < 4; ++hop) {
+            r = https_get(host, path, cap, binary ? progress : quiet, binary);
+            if (!r.err.empty()) return r;
+            if (r.status == 301 || r.status == 302 || r.status == 307
+                || r.status == 308) {
+                auto [h, p] = split_url(r.location, host);
+                if (h.empty()) { r.err = "bad redirect"; return r; }
+                host = std::move(h);
+                path = std::move(p);
+                continue;
+            }
+            break;
         }
-        break;
+        return r;
+    };
+
+    // Nothing is installed without a checksum to hold it to. The release
+    // check normally brings GitHub's own digest for the asset; when it did
+    // not (the API was unreachable or rate-limited, or the caller had only a
+    // version), the release's SHA256SUMS file is the same promise. It is
+    // read BEFORE the binary so a release with neither costs no download.
+    std::string want = expected_sha256;
+    if (want.empty()) {
+        const HttpResult s = fetch("SHA256SUMS", 1024 * 1024, /*binary=*/false);
+        if (s.err.empty() && s.status == 200) want = sha256_from_sums(s.body, asset);
+        if (want.empty())
+            return "no checksum is published for " + asset + " in " + vtag +
+                   " yet \xe2\x80\x94 nothing installed. Try again later; `xibe update` "
+                   "will pick it up.";
     }
+
+    HttpResult r = fetch(asset, 512ull * 1024 * 1024, /*binary=*/true);
+    if (!r.err.empty()) return "download failed: " + r.err;
     // A 404 here is almost always the streaming window (#119): the release
     // exists, this platform's binary is still building. Say THAT, not a bare
     // status code -- the user's next move is "wait", not "file a bug".
@@ -424,15 +467,14 @@ std::string perform_update(
     if (!looks_binary)
         return "downloaded file is not an executable — aborting";
 #endif
-    // GitHub records a sha256 for every release asset. When the check gave
-    // us one, the bytes must match it before anything is installed: a
-    // truncated CDN response or a swapped asset would otherwise become the
+    // The bytes must match the recorded sha256 before anything is installed:
+    // a truncated CDN response or a swapped asset would otherwise become the
     // next launch's binary.
-    if (!expected_sha256.empty()) {
+    {
         const std::string got = auth::sha256_hex(r.body);
-        if (got != expected_sha256)
+        if (got != want)
             return "downloaded " + asset + " failed its checksum (got " + got.substr(0, 12) +
-                   "\xe2\x80\xa6, expected " + expected_sha256.substr(0, 12) + "\xe2\x80\xa6) \xe2\x80\x94 nothing installed";
+                   "\xe2\x80\xa6, expected " + want.substr(0, 12) + "\xe2\x80\xa6) \xe2\x80\x94 nothing installed";
     }
 
     // Atomic swap over the live binary: the running process keeps executing

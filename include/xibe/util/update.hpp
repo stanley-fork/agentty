@@ -84,14 +84,19 @@ struct CheckResult {
 
 // Perform the update: download the platform asset for `tag` and atomically
 // replace the running binary. `progress` (optional) is called with
-// (downloaded_bytes, total_bytes) — total 0 when unknown. When
-// `expected_sha256` is non-empty the download must match it, or nothing is
-// installed.
+// (downloaded_bytes, total_bytes) — total 0 when unknown. The download must
+// match a recorded sha256 or nothing is installed: `expected_sha256` when
+// given, otherwise the asset's line in the release's SHA256SUMS; a release
+// with neither is refused.
 // Returns an empty string on success, otherwise a human error message.
 [[nodiscard]] std::string perform_update(
     const std::string& tag,
     const std::function<void(std::size_t, std::size_t)>& progress = {},
     const std::string& expected_sha256 = {});
+
+// The lowercase sha256 a `sha256sum`-format listing records for `asset`,
+// or empty when it has no well-formed line for exactly that name.
+[[nodiscard]] std::string sha256_from_sums(std::string_view sums, std::string_view asset);
 
 // Pure, for tests: given the GitHub `/releases` JSON (newest first), the
 // running version and this platform's asset name, decide what to offer.

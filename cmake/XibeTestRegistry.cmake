@@ -219,13 +219,23 @@ define_property(DIRECTORY PROPERTY XIBE_FOLD_NAMES
     BRIEF_DOCS "folded standalone test names" FULL_DOCS "XibeTestRegistry")
 
 function(xibe_fold_test name)
-    cmake_parse_arguments(F "ARGS" "TIMEOUT;SKIP_CODE;FIXTURE" "LABELS;UNIX_LIBS" ${ARGN})
+    cmake_parse_arguments(F "ARGS;NO_TEST" "TIMEOUT;SKIP_CODE;FIXTURE" "LABELS;UNIX_LIBS" ${ARGN})
+    if(F_UNPARSED_ARGUMENTS)
+        # A misspelt or unsupported keyword used to vanish here: NO_TEST was
+        # one for months, and its three probes ran in every ctest.
+        message(FATAL_ERROR "xibe_fold_test(${name}): unknown argument(s) ${F_UNPARSED_ARGUMENTS}")
+    endif()
     set_property(DIRECTORY APPEND PROPERTY XIBE_FOLD_NAMES ${name})
     # Rename this TU's main() to <name>_main so the dispatcher can call it.
     set_source_files_properties(${CMAKE_SOURCE_DIR}/tests/${name}.cpp
         PROPERTIES COMPILE_DEFINITIONS "main=${name}_main")
     if(F_UNIX_LIBS)
         set_property(DIRECTORY APPEND PROPERTY XIBE_FOLD_UNIX_LIBS ${F_UNIX_LIBS})
+    endif()
+    # NO_TEST: built into the shared binary and run by hand (probes, repros),
+    # with no ctest entry.
+    if(F_NO_TEST)
+        return()
     endif()
     # ctest entry: run this test as its own process via the shared binary.
     if(NOT F_TIMEOUT)

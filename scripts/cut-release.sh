@@ -29,6 +29,9 @@
 #   * Tag vX.Y.Z must not already exist (locally or on origin).
 #   * Working tree must be clean (no surprise files swept into the release
 #     commit).
+#   * The last nightly on this branch must not be red. Nothing on a push or
+#     on the tag runs the unit suite; nightly.yml does. Code committed since
+#     a green nightly is counted out loud, since no CI has tested it.
 #
 # Flags:
 #   --dry-run   Do steps 1-3 in memory and show the diff, but DON'T commit,
@@ -36,8 +39,9 @@
 #   --no-push   Commit + tag locally but don't push (inspect, then push by
 #               hand: `git push origin <branch> && git push origin vX.Y.Z`).
 #   --allow-dirty  Skip the clean-tree guard (you know what you're doing).
+#   --untested  Release over a red nightly (you ran the suite yourself).
 #
-# Requires: git, sed, awk. gh is NOT required (the tag push does the work).
+# Requires: git, sed, awk. gh is optional: without it the nightly is not asked.
 
 set -eu
 
@@ -46,12 +50,14 @@ NEWVER=""
 DRY_RUN=0
 NO_PUSH=0
 ALLOW_DIRTY=0
+UNTESTED=0
 while [ $# -gt 0 ]; do
     case "$1" in
         --dry-run)     DRY_RUN=1; shift ;;
         --no-push)     NO_PUSH=1; shift ;;
         --allow-dirty) ALLOW_DIRTY=1; shift ;;
-        -h|--help)     sed -n '2,45p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        --untested)    UNTESTED=1; shift ;;
+        -h|--help)     sed -n '2,49p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         -*)            echo "cut-release.sh: unknown flag: $1" >&2; exit 2 ;;
         *)
             [ -z "$NEWVER" ] || { echo "cut-release.sh: version given twice" >&2; exit 2; }
@@ -65,7 +71,7 @@ warn() { printf '\033[1;33m!\033[0m  %s\n' "$*"; }
 ok()   { printf '\033[1;32m\xe2\x9c\x93\033[0m %s\n' "$*"; }
 die()  { printf '\033[1;31mx\033[0m  %s\n' "$*" >&2; exit 1; }
 
-[ -n "$NEWVER" ] || die "usage: cut-release.sh X.Y.Z  [--dry-run] [--no-push] [--allow-dirty]"
+[ -n "$NEWVER" ] || die "usage: cut-release.sh X.Y.Z  [--dry-run] [--no-push] [--allow-dirty] [--untested]"
 
 # ---- paths -------------------------------------------------------------------
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -134,6 +140,47 @@ fi
 if [ -x "$root/scripts/check-submodules-pushed.sh" ]; then
     "$root/scripts/check-submodules-pushed.sh" >/dev/null \
         || die "a submodule pin is not on its remote — run scripts/check-submodules-pushed.sh --fix"
+fi
+
+# ---- have the tests run? -----------------------------------------------------
+# Per job, not per run: the Intel Mac cache job can keep a nightly "in
+# progress" for hours after every test lane has finished, and it decides
+# nothing here. The newest run whose other jobs all passed, or one of them
+# failed, is the answer; a cancelled or unfinished run says nothing.
+nightly_verdict() {
+    gh run list --repo xibe-ai/xibe --workflow nightly.yml --branch "$BRANCH" -L 6 \
+        --json databaseId,headSha,url -q '.[] | "\(.databaseId) \(.headSha) \(.url)"' 2>/dev/null \
+    | while read -r id sha url; do
+        v=$(gh run view "$id" --repo xibe-ai/xibe --json jobs -q '
+            [.jobs[] | select(.name | test("Intel") | not)]
+            | if any(.[]; .conclusion == "failure" or .conclusion == "timed_out") then "failure"
+              elif length > 0 and all(.[]; .conclusion == "success" or .conclusion == "skipped") then "success"
+              else "unknown" end' </dev/null 2>/dev/null) || v=unknown
+        case "$v" in success|failure) echo "$v $sha $url"; break ;; esac
+    done
+}
+if [ "$UNTESTED" -eq 1 ]; then
+    warn "--untested: the nightly was not asked"
+elif ! command -v gh >/dev/null 2>&1; then
+    warn "gh not found — the nightly was not asked; nothing else runs the test suite"
+else
+    set -- $(nightly_verdict)
+    case "${1:-}" in
+        failure)
+            die "the last nightly on $BRANCH failed: $3 — fix it and run it again (gh workflow run nightly.yml), or pass --untested" ;;
+        success)
+            if git cat-file -e "$2^{commit}" 2>/dev/null; then
+                n=$(git rev-list --count "$2..HEAD" -- src include tests third_party cmake CMakeLists.txt)
+                if [ "$n" -eq 0 ]; then
+                    ok "tests: the last nightly is green and no code changed since"
+                else
+                    warn "tests: $n commit(s) touching code since the last green nightly ($(git rev-parse --short "$2")) have run no test suite in CI"
+                fi
+            else
+                warn "tests: the last green nightly ran on a commit this clone does not have"
+            fi ;;
+        *)  warn "tests: no finished nightly found for $BRANCH — nothing has run the test suite" ;;
+    esac
 fi
 
 # ---- 1. bump CMakeLists ------------------------------------------------------

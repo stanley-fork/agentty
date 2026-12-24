@@ -43,6 +43,7 @@
 // otherwise "what is my policy" would be a question only some builds could
 // answer, and the settings pane has to work in both.
 #include "xibe/domain/sandbox_config.hpp"
+#include "xibe/tool/util/sandbox_git_identity.hpp"
 
 // claybin is a required submodule, so the only question left is PLATFORM: it
 // compiles a plan anywhere, and can APPLY one on Linux (namespaces, landlock,
@@ -470,12 +471,33 @@ void relax_wx_for_jit(claybin_backend::Posture& p, std::string_view cmd) {
 // email, rewritten when it differs. Nullopt when the host has no global
 // identity or the file cannot be written.
 [[nodiscard]] std::optional<std::string> global_git_identity_file(const std::string& workspace) {
-    const std::string body = host_git_identity();
+    return write_git_identity_file(workspace, host_git_identity());
+}
+
+} // namespace
+
+std::optional<std::string> write_git_identity_file(const std::string& workspace,
+                                                   const std::string& body) {
     if (body.empty() || workspace.empty()) return std::nullopt;
-    const fs::path file = fs::path{workspace} / ".xibe" / "cache" / "git-identity";
+    const fs::path cache_dir = fs::path{workspace} / ".xibe" / "cache";
+    const fs::path file = cache_dir / "git-identity";
     std::error_code ec;
-    fs::create_directories(file.parent_path(), ec);
+    // This runs on the host, outside the sandbox, on a path a sandboxed
+    // command can shape: `.xibe` or `.xibe/cache` left as a symlink would
+    // have the directory made and the file written wherever it points.
+    // Refused before anything is created, and the resolved directory is
+    // checked again after, so only a cache that really is inside the
+    // workspace is written to.
+    if (fs::is_symlink(cache_dir.parent_path(), ec) || fs::is_symlink(cache_dir, ec))
+        return std::nullopt;
+    fs::create_directories(cache_dir, ec);
     if (ec) return std::nullopt;
+    {
+        const fs::path root = fs::weakly_canonical(fs::path{workspace}, ec);
+        if (ec) return std::nullopt;
+        const fs::path dir = fs::canonical(cache_dir, ec);
+        if (ec || dir != root / ".xibe" / "cache") return std::nullopt;
+    }
     std::string have;
     if (std::ifstream in{file, std::ios::binary}; in)
         have.assign(std::istreambuf_iterator<char>{in}, {});
@@ -485,6 +507,8 @@ void relax_wx_for_jit(claybin_backend::Posture& p, std::string_view cmd) {
         return std::nullopt;
     return xibe::util::path_utf8(file);
 }
+
+namespace {
 
 #if MAYA_OS_LINUX || MAYA_OS_APPLE || MAYA_OS_WINDOWS
 // The directory a trusted file under one of these is protected through, or

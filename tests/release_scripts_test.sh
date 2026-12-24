@@ -110,7 +110,13 @@ if [ -n "$out" ]; then emit > "$out"; else emit; fi
 EOF
 printf '#!/bin/sh\nexit 1\n' > "$fake/git"
 chmod +x "$fake/curl" "$fake/git"
-install_sh() { PATH="$fake:$PATH" sh "$src/install.sh" "$@" >"$tmp/out" 2>&1; }
+# bash as sh keeps a `VAR=1 func` assignment after the call (macOS /bin/sh),
+# so each call clears the switches it may have been given.
+install_sh() {
+    PATH="$fake:$PATH" sh "$src/install.sh" "$@" >"$tmp/out" 2>&1 && _rc=0 || _rc=$?
+    unset FAKE_BADSUM FAKE_NOSUMS FAKE_BROKEN
+    return "$_rc"
+}
 ver() { "$1/bin/xibe" --version 2>/dev/null || true; }
 
 P="$tmp/p1"; install_sh --prefix "$P" || true
@@ -137,5 +143,51 @@ check "a binary that won't run leaves the old one" '[ "$rc" != 0 ] && [ "$(ver "
 # Half a script (a dropped connection under `curl | sh`) runs nothing.
 P="$tmp/p5"; head -c 6000 "$src/install.sh" | PATH="$fake:$PATH" sh -s -- --prefix "$P" >/dev/null 2>&1 && rc=0 || rc=$?
 check "a truncated installer does nothing" '[ "$rc" != 0 ] && [ ! -e "$P" ]'
+
+# ---- snap manifest ----------------------------------------------------------
+# One template, two arches: each must fetch its own binary and hold it to a
+# hash, and the render must leave no placeholder behind.
+sed -e "s/@VERSION@/0.9.85/g" -e "s|@LINUX_X86_64_SHA256@|$(h 851)|g" \
+    -e "s|@LINUX_AARCH64_SHA256@|$(h 852)|g" \
+    "$src/packaging/snap/snapcraft.yaml.in" > "$tmp/snap.yaml"
+check "snap fetches the x86_64 binary on amd64" \
+    'grep -q "amd64) asset=xibe-linux-x86_64; *sum=$(h 851)" "$tmp/snap.yaml"'
+check "snap fetches the aarch64 binary on arm64" \
+    'grep -q "arm64) asset=xibe-linux-aarch64; *sum=$(h 852)" "$tmp/snap.yaml"'
+check "snap render leaves no placeholder" '! grep -q "@[A-Z0-9_]*@" "$tmp/snap.yaml"'
+check "snap does not override TERM" '! grep -q "TERM:" "$tmp/snap.yaml"'
+
+# ---- cut-release.sh asks the nightly ----------------------------------------
+# A scratch repo and a stand-in gh: only the nightly's verdict varies.
+if command -v git >/dev/null 2>&1; then
+    rel="$tmp/rel"; mkdir -p "$rel/scripts" "$rel/src" "$tmp/ghbin"
+    cp "$src/scripts/cut-release.sh" "$rel/scripts/"
+    printf 'project(xibe\n    VERSION 1.0.0\n)\n' > "$rel/CMakeLists.txt"
+    printf '# Changelog\n\n## [Unreleased]\n\n- a change\n\n## [1.0.0]\n' > "$rel/CHANGELOG.md"
+    g() { git -C "$rel" -c user.name=t -c user.email=t@t -c commit.gpgsign=false "$@"; }
+    g init -q -b master && g add -A && g commit -qm init
+    tested=$(g rev-parse HEAD)
+    cat > "$tmp/ghbin/gh" <<'EOF'
+#!/bin/sh
+case "$1 $2" in
+    "run list") echo "7 $FAKE_SHA https://example.invalid/runs/7" ;;
+    "run view") echo "$FAKE_VERDICT" ;;
+esac
+EOF
+    chmod +x "$tmp/ghbin/gh"
+    cut() { PATH="$tmp/ghbin:$PATH" FAKE_SHA=$tested sh "$rel/scripts/cut-release.sh" 1.0.1 --dry-run "$@" >"$tmp/out" 2>&1; }
+
+    FAKE_VERDICT=failure cut && rc=0 || rc=$?
+    check "a red nightly stops the release" '[ "$rc" != 0 ] && grep -q "nightly.*failed" "$tmp/out"'
+    FAKE_VERDICT=failure cut --untested && rc=0 || rc=$?
+    check "--untested releases over it" '[ "$rc" = 0 ]'
+    FAKE_VERDICT=success cut && rc=0 || rc=$?
+    check "a green nightly on this code passes quietly" '[ "$rc" = 0 ] && grep -q "no code changed" "$tmp/out"'
+    echo x > "$rel/src/a.cpp"; g add -A; g commit -qm code
+    FAKE_VERDICT=success cut && rc=0 || rc=$?
+    check "code since the green nightly is counted" '[ "$rc" = 0 ] && grep -q "1 commit(s) touching code" "$tmp/out"'
+    FAKE_VERDICT=unknown cut && rc=0 || rc=$?
+    check "an unfinished nightly decides nothing" '[ "$rc" = 0 ] && grep -q "no finished nightly" "$tmp/out"'
+fi
 
 exit "$fail"

@@ -13,6 +13,36 @@ All notable changes to xibe (called agentty up to 0.9.77). Versions follow [SemV
   is done.
 
 ### Fixed
+- **An update is never installed without a checksum.** When the release
+  check could not supply GitHub's digest for the binary (the API was
+  unreachable or rate-limited), the updater downloaded and installed it
+  with nothing to hold it to. It now reads the release's `SHA256SUMS` in
+  that case, before the download, and installs nothing if neither is
+  there.
+- **A command that exits and leaves a fast writer behind returns.**
+  Output was drained "until the pipe is empty", which a process writing
+  as fast as xibe reads (`yes &`) never lets happen: the call could sit
+  there after the command had exited, and a background session's buffer
+  grew without limit meanwhile. Each read pass now takes a bounded
+  amount and comes back for the rest.
+- **The sandbox's git identity file can't be written outside the
+  workspace.** xibe writes `.xibe/cache/git-identity` from outside the
+  sandbox; a command inside it could leave `.xibe` or `.xibe/cache` as a
+  symlink and have that file made wherever the link pointed. A linked or
+  out-of-workspace cache directory is now refused before anything is
+  created.
+- **The snap installs the arm64 binary on arm64.** The manifest fetched
+  the x86_64 binary for both architectures, unchecked, and forced
+  `TERM=xterm-256color` on every run. It now fetches the right one, holds
+  it to the release's sha256 and leaves `TERM` alone.
+- **`scripts/release.sh --tag` keeps the other platforms' checksums.** It
+  replaced the release's `SHA256SUMS` with one listing only the files
+  built on that machine, after which the installer refused every other
+  platform. It merges into the published file now.
+- **`scripts/cut-release.sh` won't release over a red nightly.** The
+  unit suite runs only in the nightly; a release asked nothing of it.
+  It now stops when the last nightly on the branch failed (`--untested`
+  overrides) and says how many code commits no CI has tested.
 - **`web_fetch` can't ride a provider's connection to a private address.**
   The check that keeps web tools off private and metadata addresses runs
   when a connection is opened. A provider configured on a hostname that

@@ -67,6 +67,28 @@ TEST_CASE("a package manager's install is never replaced in place") {
     CHECK(managed_install_reason("/home/me/.local/bin/xibe").empty());
 }
 
+TEST_CASE("sha256_from_sums: only an exact, well-formed line names an asset") {
+    using xibe::update::sha256_from_sums;
+    const std::string a(64, 'a'), b(64, 'B'), c(64, 'c');
+    const std::string sums =
+        a + "  xibe-linux-x86_64.tar.gz\n" +
+        b + " *xibe-linux-x86_64\r\n" +
+        c + "  xibe-linux-aarch64\n" +
+        "short  xibe-macos-arm64\n" +
+        std::string(64, 'z') + "  xibe-windows-x86_64.exe\n";
+    // Exact name, not a prefix of a longer one; hex comes back lowercase;
+    // binary-mode `*` and CRLF are tolerated.
+    CHECK(sha256_from_sums(sums, "xibe-linux-x86_64") == std::string(64, 'b'));
+    CHECK(sha256_from_sums(sums, "xibe-linux-aarch64") == c);
+    CHECK(sha256_from_sums(c + "  xibe-linux-aarch64", "xibe-linux-aarch64") == c);
+    // Absent, malformed or non-hex: no checksum, so nothing gets installed.
+    CHECK(sha256_from_sums(sums, "xibe-macos-arm64").empty());
+    CHECK(sha256_from_sums(sums, "xibe-windows-x86_64.exe").empty());
+    CHECK(sha256_from_sums(sums, "xibe-linux").empty());
+    CHECK(sha256_from_sums("", "xibe-linux-x86_64").empty());
+    CHECK(sha256_from_sums("<html>Not Found</html>", "xibe-linux-x86_64").empty());
+}
+
 TEST_CASE("current_version is the compiled-in triple") {
     auto v = current_version();
     CHECK(!v.empty());
