@@ -17,6 +17,7 @@ permissions:
 jobs:
   winget:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     env:
       TAG: ${{ inputs.tag }}
     steps:
@@ -27,7 +28,9 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.WINGET_TOKEN }}
         run: gh api repos/1ay1/winget-pkgs/merge-upstream -X POST -f branch=master || true
-      - uses: vedantmgoyal9/winget-releaser@main
+      # Pinned to a commit (v2): this step is handed a token that can push
+      # to the winget fork, and a branch name can move under it.
+      - uses: vedantmgoyal9/winget-releaser@b7370d4d152efdce803a26cc6ca9eee58cb2ad54
         with:
           identifier: xibe.xibe
           fork-user: 1ay1

@@ -44,6 +44,7 @@ jobs:
   prune-caches:
     name: prune superseded caches
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
       actions: write
     continue-on-error: true
@@ -130,6 +131,7 @@ jobs:
   sandbox-no-userns:
     name: sandbox without user namespaces
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
       - name: Init claybin
@@ -174,6 +176,7 @@ jobs:
   build-test:
     name: build (linux gcc)
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
       contents: read
       actions: write   # the last step deletes the ccache entry it restored
@@ -337,6 +340,7 @@ jobs:
   macos:
     name: build (macos gcc)
     runs-on: macos-15
+    timeout-minutes: 240
     steps:
       - uses: actions/checkout@v5
         with:
@@ -424,6 +428,7 @@ jobs:
   windows-compile:
     name: windows compile (msvc)
     runs-on: windows-latest
+    timeout-minutes: 150
     # sccache's GHA backend writes through the Actions cache API, which the
     # workflow-wide `contents: read` does not cover. Scoped to this job rather
     # than widened at the top so nothing else gains write access.
@@ -548,6 +553,7 @@ jobs:
   windows-mingw:
     name: windows compile (msys2 ucrt64)
     runs-on: windows-latest
+    timeout-minutes: 150
     defaults:
       run:
         shell: msys2 {0}
@@ -642,6 +648,7 @@ jobs:
   lint:
     name: static checks
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
       - name: Init submodules
@@ -690,6 +697,7 @@ jobs:
   aur-source-package:
     name: AUR xibe-git configures
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     container: archlinux:base-devel
     steps:
       - uses: actions/checkout@v5

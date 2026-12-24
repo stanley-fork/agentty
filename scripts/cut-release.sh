@@ -128,6 +128,14 @@ if git rev-parse --abbrev-ref "@{upstream}" >/dev/null 2>&1; then
     [ "$behind" -eq 0 ] || warn "local $BRANCH is $behind commit(s) behind origin — push may be rejected"
 fi
 
+# A tag whose submodule pins were never pushed cannot be checked out by
+# anyone else, CI included: the release run dies in its first step, after
+# the tag is public.
+if [ -x "$root/scripts/check-submodules-pushed.sh" ]; then
+    "$root/scripts/check-submodules-pushed.sh" >/dev/null \
+        || die "a submodule pin is not on its remote — run scripts/check-submodules-pushed.sh --fix"
+fi
+
 # ---- 1. bump CMakeLists ------------------------------------------------------
 info "bumping CMakeLists.txt: $CURVER -> $NEWVER"
 # Rewrite the VERSION field wherever it lives — same pattern the reader
@@ -152,6 +160,10 @@ printf '%s\n' "$new_cml" | grep -Eq "^[[:space:]]*VERSION[[:space:]]+$NEWVER" \
 # The awk below finds the first "## [Unreleased]" and the NEXT "## [" heading,
 # inserting the new version header just after a fresh empty [Unreleased].
 today=$(date +%Y-%m-%d)
+# A release with nothing under [Unreleased] ships an empty section and an
+# empty release page.
+awk '/^## \[Unreleased\]/ {f=1; next} /^## \[/ {if (f) exit} f && /[^[:space:]]/ {n=1} END {exit !n}' "$chg" \
+    || die "CHANGELOG [Unreleased] has no entries — write what changed first"
 info "promoting CHANGELOG [Unreleased] -> [$NEWVER] ($today)"
 new_chg=$(awk -v ver="$NEWVER" -v day="$today" '
     BEGIN { done=0 }
@@ -208,8 +220,9 @@ if [ "$NO_PUSH" -eq 1 ]; then
 fi
 
 info "pushing branch $BRANCH + tag $TAG to origin (this triggers the release workflow)"
-git push -q origin "$BRANCH"
-git push -q origin "$TAG"
+# One push for both: the branch and the tag land together or not at all, so
+# a rejected branch can't leave a tag on origin that a re-run then refuses.
+git push -q --atomic origin "$BRANCH" "$TAG"
 ok "pushed $BRANCH and $TAG"
 
 # ---- 5. point at the run -----------------------------------------------------

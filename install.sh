@@ -9,7 +9,9 @@
 #
 # Detects OS+arch, downloads the matching binary from the GitHub release,
 # verifies SHA256, installs to $PREFIX/bin (default /usr/local/bin or ~/.local/bin
-# when not root). No build toolchain required.
+# when not root). No build toolchain required. A download that cannot be
+# checked against the release's SHA256SUMS is not installed; --no-verify
+# installs it anyway.
 #
 # --build compiles from source instead of downloading a prebuilt binary — use
 # it when the prebuilt artifact is broken or incompatible with your libc (e.g.
@@ -34,6 +36,7 @@ TERMUX_PREFIX_ENV="${PREFIX:-}"
 PREFIX=""
 BIN_NAME="xibe"
 BUILD=0
+NO_VERIFY=0
 
 err()  { printf 'install.sh: %s\n' "$*" >&2; exit 1; }
 info() { printf '\033[1;34m::\033[0m %s\n' "$*"; }
@@ -121,13 +124,18 @@ download() {
     fi
 }
 
+# Everything below runs inside main(), called on the last line: a download
+# cut short by a dropped connection then runs nothing, instead of the first
+# half of an install.
+main() {
 while [ $# -gt 0 ]; do
     case "$1" in
         --version) VERSION="$2"; shift 2 ;;
         --prefix)  PREFIX="$2";  shift 2 ;;
         --build)   BUILD=1;      shift 1 ;;
+        --no-verify) NO_VERIFY=1; shift 1 ;;
         -h|--help)
-            sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'
+            sed -n '2,28p' "$0" | sed 's/^# \{0,1\}//'
             exit 0 ;;
         *) err "unknown arg: $1" ;;
     esac
@@ -147,7 +155,11 @@ esac
 case "$arch" in
     x86_64|amd64)  arch=x86_64 ;;
     aarch64|arm64) arch=aarch64 ;;
-    *) err "unsupported arch: $arch" ;;
+    i386|i486|i586|i686) arch=i686 ;;
+    *)
+        # No prebuilt binary for this CPU: build it here instead of giving up.
+        info "no prebuilt binary for $arch; building from source"
+        BUILD=1 ;;
 esac
 
 # --- build candidate asset suffixes -------------------------------------------
@@ -285,18 +297,23 @@ info "downloading $asset"
 download "$asset_url" "$tmp/$asset" || err "download failed: $asset_url"
 [ -s "$tmp/$asset" ] || err "downloaded file is empty: $asset_url"
 
-if [ -n "$sums_url" ] && download "$sums_url" "$tmp/SHA256SUMS" 2>/dev/null; then
-    :
-else
-    info "no SHA256SUMS published for $VERSION — skipping checksum verification"
-    SKIP_SUMS=1
-fi
+# A binary that cannot be checked is not installed: a missing checksum file
+# or line means the release is incomplete or the download was redirected
+# somewhere else. --no-verify is the explicit way past that.
+unverified() {
+    [ "$NO_VERIFY" -eq 1 ] && { info "$1 — continuing unverified (--no-verify)"; return 0; }
+    err "$1 — nothing installed. Re-run with --no-verify to install it unchecked."
+}
 
-if [ -z "${SKIP_SUMS:-}" ]; then
+if [ "$NO_VERIFY" -eq 1 ]; then
+    info "--no-verify: skipping checksum verification"
+elif [ -z "$sums_url" ] || ! download "$sums_url" "$tmp/SHA256SUMS" 2>/dev/null; then
+    unverified "no SHA256SUMS published for $VERSION"
+else
     info "verifying SHA256"
     expected=$(grep " $asset\$" "$tmp/SHA256SUMS" | awk '{print $1}')
     if [ -z "$expected" ]; then
-        info "no checksum line for $asset in SHA256SUMS — skipping verification"
+        unverified "no checksum line for $asset in SHA256SUMS"
     elif have sha256sum; then
         actual=$(sha256sum "$tmp/$asset" | awk '{print $1}')
         [ "$expected" = "$actual" ] || err "checksum mismatch
@@ -310,7 +327,7 @@ if [ -z "${SKIP_SUMS:-}" ]; then
   actual   $actual"
         ok "checksum verified"
     else
-        info "no sha256sum/shasum tool — skipping checksum verification"
+        unverified "no sha256sum or shasum tool to check the download with"
     fi
 fi
 
@@ -320,21 +337,26 @@ if [ -x "$bindir/$BIN_NAME" ]; then
     prior_version=$("$bindir/$BIN_NAME" --version 2>/dev/null | awk '/^(xibe|agentty) / {print $2}')
 fi
 
-chmod +x "$tmp/$asset"
-mv "$tmp/$asset" "$bindir/$BIN_NAME"
-
-new_version=$("$bindir/$BIN_NAME" --version 2>/dev/null | awk '/^(xibe|agentty) / {print $2}')
-
 # The downloaded binary may be incompatible with this system — a musl static
 # build with no PT_INTERP can segfault on glibc, or an arch/ABI mismatch slips
-# past detection. If it won't even print its version, recover by building from
-# source rather than leaving a broken binary in place. (Skip on Windows: no
-# in-place toolchain assumption, and cross-exec checks don't apply here.)
+# past detection. It is run BEFORE it replaces anything: if it won't even
+# print its version, the working install (if any) stays in place while a
+# source build is tried. It is staged beside its destination rather than run
+# from the temp dir, which may be mounted noexec, and so the final rename is
+# atomic. (Skip on Windows: no in-place toolchain assumption, and cross-exec
+# checks don't apply here.)
+staged="$bindir/.$BIN_NAME.new.$$"
+trap 'rm -rf "$tmp" "$staged"' EXIT
+mv "$tmp/$asset" "$staged"
+chmod +x "$staged"
+new_version=$("$staged" --version 2>/dev/null | awk '/^(xibe|agentty) / {print $2}')
 if [ -z "$new_version" ] && [ "$os" != "windows" ]; then
     info "prebuilt binary won't run on this system — falling back to a source build"
-    rm -f "$bindir/$BIN_NAME"
+    rm -f "$staged"
     build_from_source "$PREFIX" "$VERSION"
     new_version=$("$bindir/$BIN_NAME" --version 2>/dev/null | awk '/^(xibe|agentty) / {print $2}')
+else
+    mv -f "$staged" "$bindir/$BIN_NAME"
 fi
 
 if [ -n "$prior_version" ] && [ -n "$new_version" ] && [ "$prior_version" != "$new_version" ]; then
@@ -354,3 +376,6 @@ esac
 
 link_legacy_name
 ok "run: $BIN_NAME"
+}
+
+main "$@"

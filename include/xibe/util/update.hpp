@@ -71,6 +71,17 @@ struct CheckResult {
 // package manager. `reason` explains when false.
 [[nodiscard]] bool self_update_possible(std::string& reason);
 
+// Why the binary at `path` must not be replaced in place, or empty when it
+// may be. A package manager that owns the file (the system's, nix, Homebrew)
+// keeps its own record of what is installed; overwriting the file leaves
+// that record describing a version that is no longer there.
+[[nodiscard]] std::string managed_install_reason(std::string_view path);
+
+// How long this platform's binary usually trails its release, as a phrase
+// that completes "is still building (...)". The Intel Mac binary is built
+// separately and lands hours after the rest.
+[[nodiscard]] std::string_view build_wait_hint();
+
 // Perform the update: download the platform asset for `tag` and atomically
 // replace the running binary. `progress` (optional) is called with
 // (downloaded_bytes, total_bytes) — total 0 when unknown. When

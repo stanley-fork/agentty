@@ -212,7 +212,7 @@ The composer is a readline-style editor (`^W`, `Alt+D`, `^Z`, `/` `@` `#` picker
 ```bash
 curl -fsSL https://xibe.ai/install.sh | sh        # Linux, macOS (builds from source if the binary won't run)
 brew tap 1ay1/tap && brew install xibe             # macOS
-winget install xibe                                # Windows (or: irm https://xibe.ai/install.ps1 | iex)
+irm https://xibe.ai/install.ps1 | iex              # Windows (or Scoop; winget is awaiting review)
 yay -S xibe-bin                                    # Arch
 ```
 

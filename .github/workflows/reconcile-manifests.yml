@@ -49,6 +49,7 @@ jobs:
   meta:
     name: resolve tag + version
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     outputs:
       version: ${{ steps.m.outputs.version }}
       tag: ${{ steps.m.outputs.tag }}
@@ -140,6 +141,7 @@ jobs:
     needs: meta
     if: needs.meta.outputs.brew == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     env:
       V: ${{ needs.meta.outputs.version }}
       TAG: ${{ needs.meta.outputs.tag }}
@@ -199,6 +201,7 @@ jobs:
     needs: meta
     if: needs.meta.outputs.scoop == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     env:
       V: ${{ needs.meta.outputs.version }}
       TAG: ${{ needs.meta.outputs.tag }}
@@ -221,9 +224,11 @@ jobs:
               packaging/scoop/xibe.json > xibe.json
           git clone "https://x-access-token:${SCOOP_TOKEN}@github.com/1ay1/scoop-bucket.git" bucket
           mkdir -p bucket/bucket && cp xibe.json bucket/bucket/xibe.json
+          # The old manifest name is published alongside (see release.yml).
+          cp xibe.json bucket/bucket/agentty.json
           cd bucket
           git config user.name xibe-ci; git config user.email noreply@github.com
-          git add bucket/xibe.json
+          git add bucket/xibe.json bucket/agentty.json
           git commit -m "reconcile xibe $V" || { echo "already in sync"; exit 0; }
           git push origin HEAD:master
 
@@ -232,6 +237,7 @@ jobs:
     needs: meta
     if: needs.meta.outputs.aur == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     env:
       V: ${{ needs.meta.outputs.version }}
       TAG: ${{ needs.meta.outputs.tag }}

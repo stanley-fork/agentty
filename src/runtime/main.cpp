@@ -1494,8 +1494,9 @@ int run_main(int argc, char** argv, const maya::unlocked& cap) {
                 // is still building. Not "up to date", not an error -- wait.
                 print_check(maya::report::Mark::Ok,
                             "up to date \xe2\x80\x94 v" + c.latest + " is out, but its "
-                            + update::platform_asset() + " binary is still building (usually "
-                            "under an hour). Run `xibe update` again later.", c.url);
+                            + update::platform_asset() + " binary is still building ("
+                            + std::string{update::build_wait_hint()}
+                            + "). Run `xibe update` again later.", c.url);
             else
                 print_check(maya::report::Mark::Ok, "up to date (latest is v" + c.latest + ")", {});
             return 0;

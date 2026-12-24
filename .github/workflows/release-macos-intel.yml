@@ -112,7 +112,11 @@ jobs:
       - name: Build static nghttp2 (Homebrew ships only the dylib)
         run: |
           ver=1.64.0
-          curl -fsSL "https://github.com/nghttp2/nghttp2/releases/download/v${ver}/nghttp2-${ver}.tar.gz" | tar xz
+          # Linked into the shipped binary, so the bytes are checked before
+          # anything is unpacked. shasum reads "<hash>  <file>"; two spaces.
+          curl -fsSL -o nghttp2.tar.gz "https://github.com/nghttp2/nghttp2/releases/download/v${ver}/nghttp2-${ver}.tar.gz"
+          echo "20e73f3cf9db3f05988996ac8b3a99ed529f4565ca91a49eb0550498e10621e8  nghttp2.tar.gz" | shasum -a 256 -c -
+          tar xzf nghttp2.tar.gz
           cd "nghttp2-${ver}"
           ./configure --prefix="$PWD/../nghttp2-static" \
             --enable-lib-only --enable-static --disable-shared CFLAGS="-O2"
@@ -177,6 +181,7 @@ jobs:
     name: checksum + homebrew
     needs: build
     runs-on: ubuntu-latest
+    timeout-minutes: 150
     steps:
       - name: Let the main release run finish first
         # release.yml rewrites SHA256SUMS from the assets it finds, twice. If

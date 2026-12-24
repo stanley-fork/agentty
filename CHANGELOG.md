@@ -12,7 +12,28 @@ All notable changes to xibe (called agentty up to 0.9.77). Versions follow [SemV
   its checksum and the Homebrew formula's Intel Mac entry follow when it
   is done.
 
-## [0.9.84] - 2026-12-24
+### Fixed
+- **`xibe update` no longer overwrites a Homebrew install.** The binary
+  under Homebrew's Cellar was replaced in place, and `brew` went on
+  reporting the version it had installed. xibe now says to run
+  `brew upgrade xibe`, as it already did for system packages and nix.
+- **The installer doesn't install what it couldn't check.** `install.sh`
+  carried on when the release had no `SHA256SUMS`, no line for the file, or
+  the machine had no hashing tool. It stops now; `--no-verify`, which the
+  docs listed and the script rejected, installs anyway.
+- **A failed install leaves the working xibe alone.** The download is run
+  before it replaces anything; the old binary used to be overwritten first
+  and deleted when the new one wouldn't start.
+- **`install.sh` on 32-bit x86 and other CPUs.** It refused everything but
+  x86_64 and arm64. i686 gets its prebuilt binary, and any other CPU is
+  built from source, as documented.
+- **A download cut short runs nothing.** `curl … | sh` could execute the
+  first half of the installer.
+- **"Still building" says how long on Intel Macs.** The wait was given as
+  under an hour; that binary takes a few hours.
+- **Install commands that found nothing are gone from the docs.**
+  `winget install xibe` (awaiting Microsoft's review), `snap install`,
+  `nix-env -iA` and `emerge` now say what works today.
 
 ### Added
 - **All of a background command's output, live.** Ctrl+O lists background

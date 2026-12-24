@@ -286,6 +286,28 @@ CheckResult check_latest(bool force) {
     return c;
 }
 
+std::string managed_install_reason(std::string_view p) {
+    const std::string path{p};
+    // Package-manager territory: overwriting under /usr (except /usr/local
+    // hand-installs) fights rpm/pacman/portage — tell the user to use them.
+    // Homebrew keeps its kegs under /usr/local/Cellar on Intel Macs, so it
+    // is checked first.
+    if (path.find("/Cellar/") != std::string::npos)
+        return "installed by Homebrew (" + path + ") \xe2\x80\x94 update with `brew upgrade xibe`";
+    if (path.starts_with("/usr/") && !path.starts_with("/usr/local/"))
+        return "installed by a package manager (" + path +
+               ") \xe2\x80\x94 update with your package manager instead";
+    if (path.find("/nix/store/") != std::string::npos)
+        return "installed via nix \xe2\x80\x94 update through your nix configuration";
+    return {};
+}
+
+std::string_view build_wait_hint() {
+    return platform_asset() == "xibe-macos-x86_64"
+        ? "the Intel Mac build takes a few hours"
+        : "usually under an hour";
+}
+
 bool self_update_possible(std::string& reason) {
 #if MAYA_OS_WINDOWS
     reason = "self-update is not supported on Windows yet — download the "
@@ -315,15 +337,8 @@ bool self_update_possible(std::string& reason) {
         reason = "the running binary was replaced on disk; restart xibe first";
         return false;
     }
-    // Package-manager territory: overwriting under /usr (except /usr/local
-    // hand-installs) fights rpm/pacman/portage — tell the user to use them.
-    if (p.starts_with("/usr/") && !p.starts_with("/usr/local/")) {
-        reason = "installed by a package manager (" + p +
-                 ") — update with your package manager instead";
-        return false;
-    }
-    if (p.find("/nix/store/") != std::string::npos) {
-        reason = "installed via nix — update through your nix configuration";
+    if (auto why = managed_install_reason(p); !why.empty()) {
+        reason = std::move(why);
         return false;
     }
     // Writable check on the parent dir (the atomic rename target).
@@ -374,8 +389,8 @@ std::string perform_update(
     // status code -- the user's next move is "wait", not "file a bug".
     if (r.status == 404)
         return "the " + vtag + " binary for this platform (" + asset +
-               ") isn't published yet \xe2\x80\x94 release builds take up to an hour. "
-               "Try again later; `xibe update` will pick it up.";
+               ") isn't published yet \xe2\x80\x94 " + std::string{build_wait_hint()} +
+               ". Try again later; `xibe update` will pick it up.";
     if (r.status != 200)
         return "download failed: HTTP " + std::to_string(r.status) +
                " for " + asset + " (release " + vtag + ")";

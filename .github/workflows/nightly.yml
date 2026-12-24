@@ -31,9 +31,12 @@ on:
     - cron: "0 2 * * *"   # 02:00 UTC
   workflow_dispatch:
 
+# A second run waits for the first instead of cancelling it: the Intel
+# Homebrew cache job takes hours, and a manual dispatch used to throw that
+# work away.
 concurrency:
   group: nightly
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 permissions:
   contents: read
@@ -56,6 +59,7 @@ jobs:
   prune-caches:
     name: prune superseded caches
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     permissions:
       actions: write
     continue-on-error: true
@@ -127,6 +131,7 @@ jobs:
   build-test:
     name: build + test (linux gcc)
     runs-on: ubuntu-latest
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@v5
         with:
@@ -401,6 +406,7 @@ jobs:
   macos:
     name: build + test (macos gcc)
     runs-on: macos-15
+    timeout-minutes: 300
     steps:
       - uses: actions/checkout@v5
         with:
@@ -610,6 +616,7 @@ jobs:
   windows-compile:
     name: windows compile (msvc)
     runs-on: windows-latest
+    timeout-minutes: 180
     # sccache's GHA backend writes through the Actions cache API, which the
     # workflow-wide `contents: read` does not cover. Scoped to this job rather
     # than widened at the top so nothing else gains write access.
@@ -769,6 +776,7 @@ jobs:
   windows-mingw:
     name: windows compile (msys2 ucrt64)
     runs-on: windows-latest
+    timeout-minutes: 180
     defaults:
       run:
         shell: msys2 {0}
@@ -933,6 +941,7 @@ jobs:
   fuzz-smoke:
     name: fuzz harness smoke
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v5
         with:
@@ -1015,6 +1024,7 @@ jobs:
   aur-source-package:
     name: AUR xibe-git configures
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     container: archlinux:base-devel
     steps:
       - uses: actions/checkout@v5

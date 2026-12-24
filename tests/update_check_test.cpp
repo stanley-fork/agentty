@@ -52,6 +52,21 @@ TEST_CASE("platform_asset matches release naming") {
     CHECK(a.starts_with("xibe-"));
 }
 
+TEST_CASE("a package manager's install is never replaced in place") {
+    using xibe::update::managed_install_reason;
+    // Homebrew: Apple silicon, Intel (under /usr/local, which is otherwise
+    // allowed) and Linuxbrew. The path is the resolved binary, not the
+    // bin/ symlink.
+    CHECK(managed_install_reason("/opt/homebrew/Cellar/xibe/0.9.84/bin/xibe").contains("brew upgrade"));
+    CHECK(managed_install_reason("/usr/local/Cellar/xibe/0.9.84/bin/xibe").contains("brew upgrade"));
+    CHECK(managed_install_reason("/home/linuxbrew/.linuxbrew/Cellar/xibe/0.9.84/bin/xibe").contains("brew upgrade"));
+    CHECK(!managed_install_reason("/usr/bin/xibe").empty());
+    CHECK(!managed_install_reason("/nix/store/abc-xibe-0.9.84/bin/xibe").empty());
+    // Hand installs stay updatable.
+    CHECK(managed_install_reason("/usr/local/bin/xibe").empty());
+    CHECK(managed_install_reason("/home/me/.local/bin/xibe").empty());
+}
+
 TEST_CASE("current_version is the compiled-in triple") {
     auto v = current_version();
     CHECK(!v.empty());

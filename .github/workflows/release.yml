@@ -52,6 +52,7 @@ jobs:
   prepare:
     name: prepare release
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     outputs:
       version: ${{ steps.meta.outputs.version }}
       tag: ${{ steps.meta.outputs.tag }}
@@ -88,6 +89,13 @@ jobs:
             echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           else
             echo "tag=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+            # A pushed tag must name the version this tree builds. A binary
+            # that reports an older version than its release sees that
+            # release as an update forever.
+            if [ "${GITHUB_REF_NAME}" != "v$V" ]; then
+              echo "FATAL: tag ${GITHUB_REF_NAME} does not match CMakeLists.txt version $V" >&2
+              exit 1
+            fi
           fi
       - name: Ensure release exists + upload source tarball
         env:
@@ -131,6 +139,7 @@ jobs:
     name: linux x86_64
     needs: prepare
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     env:
       TAG: ${{ needs.prepare.outputs.tag }}
     steps:
@@ -259,6 +268,7 @@ jobs:
     # real ARM silicon this finishes in ~the same time as the x86_64 leg, so
     # aarch64 is a first-class fast arch again and nothing waits on it.
     runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
     env:
       TAG: ${{ needs.prepare.outputs.tag }}
     steps:
@@ -383,6 +393,7 @@ jobs:
     name: linux i686
     needs: prepare
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     env:
       TAG: ${{ needs.prepare.outputs.tag }}
     steps:
@@ -484,6 +495,7 @@ jobs:
     name: windows x86_64
     needs: prepare
     runs-on: windows-latest
+    timeout-minutes: 240
     env:
       TAG: ${{ needs.prepare.outputs.tag }}
     steps:
@@ -651,6 +663,7 @@ jobs:
     name: macos arm64
     needs: prepare
     runs-on: macos-15
+    timeout-minutes: 300
     env:
       TAG: ${{ needs.prepare.outputs.tag }}
     steps:
@@ -678,7 +691,11 @@ jobs:
       - name: Build static nghttp2 (Homebrew ships only the dylib)
         run: |
           ver=1.64.0
-          curl -fsSL "https://github.com/nghttp2/nghttp2/releases/download/v${ver}/nghttp2-${ver}.tar.gz" | tar xz
+          # Linked into the shipped binary, so the bytes are checked before
+          # anything is unpacked. shasum reads "<hash>  <file>"; two spaces.
+          curl -fsSL -o nghttp2.tar.gz "https://github.com/nghttp2/nghttp2/releases/download/v${ver}/nghttp2-${ver}.tar.gz"
+          echo "20e73f3cf9db3f05988996ac8b3a99ed529f4565ca91a49eb0550498e10621e8  nghttp2.tar.gz" | shasum -a 256 -c -
+          tar xzf nghttp2.tar.gz
           cd "nghttp2-${ver}"
           ./configure --prefix="$PWD/../nghttp2-static" \
             --enable-lib-only --enable-static --disable-shared CFLAGS="-O2"
@@ -761,6 +778,7 @@ jobs:
     name: packages x86_64
     needs: [prepare, build-linux-x86_64]
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     env:
       V: ${{ needs.prepare.outputs.version }}
       TAG: ${{ needs.prepare.outputs.tag }}
@@ -813,6 +831,7 @@ jobs:
     name: packages aarch64
     needs: [prepare, build-linux-aarch64]
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     env:
       V: ${{ needs.prepare.outputs.version }}
       TAG: ${{ needs.prepare.outputs.tag }}
@@ -855,6 +874,7 @@ jobs:
       - package-linux-x86_64
     if: always()
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     env:
       TAG: ${{ needs.prepare.outputs.tag }}
     steps:
@@ -902,6 +922,7 @@ jobs:
       - package-linux-aarch64
     if: always()
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     env:
       TAG: ${{ needs.prepare.outputs.tag }}
     steps:
@@ -934,6 +955,7 @@ jobs:
     name: package alpine (.apk)
     needs: [prepare, build-linux-x86_64]
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     env:
       V: ${{ needs.prepare.outputs.version }}
       TAG: ${{ needs.prepare.outputs.tag }}
@@ -979,6 +1001,7 @@ jobs:
     needs: [prepare, checksums-final, build-linux-x86_64, build-linux-aarch64]
     if: always() && (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     env:
       V: ${{ needs.prepare.outputs.version }}
       TAG: ${{ needs.prepare.outputs.tag }}
@@ -1019,6 +1042,7 @@ jobs:
     needs: [prepare, checksums-final, build-linux-x86_64, build-linux-aarch64, build-macos]
     if: always() && (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     env:
       V: ${{ needs.prepare.outputs.version }}
       TAG: ${{ needs.prepare.outputs.tag }}
@@ -1090,6 +1114,7 @@ jobs:
     needs: [prepare, checksums-final, build-windows]
     if: always() && (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     env:
       V: ${{ needs.prepare.outputs.version }}
       TAG: ${{ needs.prepare.outputs.tag }}
@@ -1131,6 +1156,7 @@ jobs:
     needs: [prepare, checksums-final, build-linux-x86_64, build-linux-aarch64]
     if: always() && (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     env:
       V: ${{ needs.prepare.outputs.version }}
       TAG: ${{ needs.prepare.outputs.tag }}
@@ -1335,6 +1361,7 @@ jobs:
     # leg upstream must not skip it.
     if: ${{ always() && needs.build-windows.result == 'success' && (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch') }}
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     env:
       V: ${{ needs.prepare.outputs.version }}
       TAG: ${{ needs.prepare.outputs.tag }}
@@ -1408,7 +1435,9 @@ jobs:
         # So: keep the step non-fatal, then read its outcome and fail on
         # anything that is not the benign duplicate.
         continue-on-error: true
-        uses: vedantmgoyal9/winget-releaser@main
+        # Pinned to a commit (v2): this step is handed a token that can push
+        # to the winget fork, and a branch name can move under it.
+        uses: vedantmgoyal9/winget-releaser@b7370d4d152efdce803a26cc6ca9eee58cb2ad54
         with:
           identifier: xibe.xibe
           # The winget-pkgs fork (and WINGET_TOKEN) belong to 1ay1, not the
@@ -1571,6 +1600,7 @@ jobs:
     needs: [prepare, build-linux-x86_64]
     if: always() && (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     container: fedora:41
     env:
       V: ${{ needs.prepare.outputs.version }}
@@ -1630,6 +1660,7 @@ jobs:
     needs: [prepare, package-linux-x86_64, package-linux-aarch64]
     if: always() && (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     env:
       TAG: ${{ needs.prepare.outputs.tag }}
       APT_GPG_KEY: ${{ secrets.APT_GPG_KEY }}
@@ -1715,6 +1746,7 @@ jobs:
       - publish-apt-repo
     if: always() && (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     env:
       V: ${{ needs.prepare.outputs.version }}
       TAG: ${{ needs.prepare.outputs.tag }}

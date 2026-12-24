@@ -53,6 +53,7 @@ permissions:
 jobs:
   forward:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     # Hard allowlist: only ever run for the product repo itself. If this file
     # is forked or copied elsewhere, github.repository won't match and the job
     # is skipped entirely — the Discord webhooks can never be posted to from
@@ -62,7 +63,6 @@ jobs:
       - name: Route event to the right Discord channel
         env:
           EVENT: ${{ github.event_name }}
-          PAYLOAD: ${{ toJSON(github.event) }}
           REPO: ${{ github.repository }}
           WH_COMMITS: ${{ secrets.DISCORD_WH_COMMITS }}
           WH_ACTIVITY: ${{ secrets.DISCORD_WH_ACTIVITY }}
@@ -70,6 +70,10 @@ jobs:
           WH_STARS: ${{ secrets.DISCORD_WH_STARS }}
         run: |
           set -euo pipefail
+          # The payload is read from the event file, not passed through the
+          # environment: a push with many commits is larger than a process
+          # is allowed to carry in its environment, and the step never started.
+          PAYLOAD_FILE="$GITHUB_EVENT_PATH"
 
           # ---- Defense in depth: only forward events that genuinely belong to
           # the product repo. Both the workflow context AND the event payload
@@ -79,7 +83,7 @@ jobs:
           if [ "$REPO" != "$ALLOWED_REPO" ]; then
             echo "Refusing: workflow repo '$REPO' != '$ALLOWED_REPO'."; exit 0
           fi
-          PAYLOAD_REPO=$(printf '%s' "$PAYLOAD" | jq -r '.repository.full_name // empty')
+          PAYLOAD_REPO=$(jq -r '.repository.full_name // empty' "$PAYLOAD_FILE")
           if [ -n "$PAYLOAD_REPO" ] && [ "$PAYLOAD_REPO" != "$ALLOWED_REPO" ]; then
             echo "Refusing: payload repo '$PAYLOAD_REPO' != '$ALLOWED_REPO'."; exit 0
           fi
@@ -105,7 +109,7 @@ jobs:
           # Skip empty pushes (e.g. branch deletes arrive as push with no commits
           # AND a delete event; let the delete event handle those).
           if [ "$EVENT" = "push" ]; then
-            commits=$(printf '%s' "$PAYLOAD" | jq '.commits | length')
+            commits=$(jq '.commits | length' "$PAYLOAD_FILE")
             if [ "$commits" = "0" ]; then
               echo "Push with no commits — skipping (handled by create/delete)."; exit 0
             fi
@@ -117,11 +121,11 @@ jobs:
           # adapter expects the webhook event name `star` — translate it.
           GH_EVENT="$EVENT"
           [ "$EVENT" = "watch" ] && GH_EVENT="star"
-          code=$(printf '%s' "$PAYLOAD" | curl -s -o /tmp/resp -w '%{http_code}' \
+          code=$(curl -s -o /tmp/resp -w '%{http_code}' \
             -X POST "$WH/github" \
             -H "Content-Type: application/json" \
             -H "X-GitHub-Event: $GH_EVENT" \
-            --data-binary @-)
+            --data-binary "@$PAYLOAD_FILE")
           echo "Discord ($EVENT) responded: $code"
           cat /tmp/resp 2>/dev/null || true
           # 204 = posted, 200 = accepted; anything else is a failure worth seeing.
