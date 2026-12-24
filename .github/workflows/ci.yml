@@ -413,7 +413,7 @@ jobs:
           GXX="$(brew --prefix gcc@16)/bin/g++-16"
           GCC="$(brew --prefix gcc@16)/bin/gcc-16"
           cmake -S third_party/claybin -B build-clay -GNinja -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_C_COMPILER="$GCC" -DCMAKE_CXX_COMPILER="$GXX" -DCLAYBIN_BUILD_TESTS=ON
+            -DCMAKE_C_COMPILER="$GCC" -DCMAKE_CXX_COMPILER="$GXX" -DCLAYBIN_TESTS=ON
           cmake --build build-clay -j"$(sysctl -n hw.ncpu)" --target macos_backend_test macos_live_check
           ./build-clay/macos_backend_test
           ./build-clay/macos_live_check

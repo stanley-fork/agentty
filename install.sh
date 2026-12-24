@@ -253,8 +253,15 @@ if [ -n "$api_json" ]; then
         | grep -o '"browser_download_url": *"[^"]*"' \
         | sed 's/.*": *"//; s/"$//')
     # "agentty" is what releases before the rename call their assets.
+    # The API lists releases newest first, so the FIRST match is the newest
+    # release that has this platform's binary. Sorting the URLs as strings
+    # instead put v0.9.99 above v0.9.100. Within that one release, xibe-*
+    # wins over agentty-*.
     for sfx in $suffixes; do
-        asset_url=$(printf '%s\n' "$urls" | grep -E "/(xibe|agentty)(-[0-9][^/]*)?-${sfx}$" | sort -r | head -n1)
+        matches=$(printf '%s\n' "$urls" | grep -E "/(xibe|agentty)(-[0-9][^/]*)?-${sfx}$" || true)
+        [ -n "$matches" ] || continue
+        first=$(printf '%s\n' "$matches" | head -n1)
+        asset_url=$(printf '%s\n' "$matches" | grep -F "${first%/*}/" | sort -r | head -n1)
         [ -n "$asset_url" ] && break
     done
     if [ -n "$asset_url" ]; then

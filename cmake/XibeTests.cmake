@@ -182,7 +182,10 @@ find_package(Threads REQUIRED)
 target_link_libraries(snapshot_mutex_fallback_test PRIVATE Threads::Threads)
 add_test(NAME snapshot_mutex_fallback_test
          COMMAND snapshot_mutex_fallback_test)
-set_tests_properties(snapshot_mutex_fallback_test PROPERTIES TIMEOUT 60)
+# Labelled `sanitizer` as well as built for it (XIBE_T_SANITIZER below): the
+# sanitizer lanes run `ctest -L sanitizer`, which skipped a test they had
+# just built.
+set_tests_properties(snapshot_mutex_fallback_test PROPERTIES TIMEOUT 60 LABELS sanitizer)
 # EXCLUDE_FROM_ALL keeps it out of a plain `make`, which is right — it must
 # not be linked into anything. But add_test() registers it with ctest
 # regardless, so if nothing ever builds it the suite reports "Not Run" and

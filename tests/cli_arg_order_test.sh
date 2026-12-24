@@ -22,6 +22,11 @@ set -u
 BIN="${1:-./build/xibe}"
 [ -x "$BIN" ] || { echo "SKIP: no binary at $BIN"; exit 0; }
 
+# A scratch home: this runs the real binary, which must neither read the
+# developer's own settings nor write into their ~/.xibe.
+XIBE_HOME=$(mktemp -d); export XIBE_HOME
+trap 'rm -rf "$XIBE_HOME"' EXIT
+
 fails=0
 
 # Accepts: parsing must not report an unknown argument. --help keeps this

@@ -1,5 +1,6 @@
 #!/bin/sh
-# release_scripts_test.sh — the Homebrew formula renderer, offline.
+# release_scripts_test.sh — the Homebrew formula renderer and install.sh,
+# offline.
 #
 #   release_scripts_test.sh <source-dir>
 #
@@ -65,5 +66,76 @@ check "no fallback leaves no empty hash" '! grep -q "sha256 \"\"" "$tmp/fnone.rb
 # A release missing a core binary is not published at all.
 grep -v macos-arm64 "$tmp/s85" > "$tmp/sbad"
 check "missing core binary fails" '! sh "$render" 0.9.85 "$tmp/sbad" "$tmp/f84.rb" >/dev/null 2>&1'
+
+# ---- install.sh, offline ----------------------------------------------------
+# curl and git are stand-ins on PATH: the "GitHub" they answer for has two
+# releases, v0.9.100 (listed first, as the API does) and v0.9.99, and every
+# "binary" is a script that prints its version.
+fake="$tmp/fakebin"; mkdir -p "$fake"
+cat > "$fake/curl" <<'EOF'
+#!/bin/sh
+url=""; out=""
+while [ $# -gt 0 ]; do
+    case "$1" in -o) out="$2"; shift 2 ;; -*) shift ;; *) url="$1"; shift ;; esac
+done
+body() {   # the bytes of an asset, from its URL alone
+    v=$(printf '%s' "$1" | sed -nE 's|.*/download/v([0-9.]+)/.*|\1|p')
+    if [ -n "${FAKE_BROKEN:-}" ]; then printf '#!/bin/sh\nexit 1\n'
+    else printf '#!/bin/sh\necho "xibe %s"\n' "$v"; fi
+}
+sha() { if command -v sha256sum >/dev/null 2>&1; then sha256sum | awk '{print $1}'; else shasum -a 256 | awk '{print $1}'; fi; }
+emit() {
+    case "$url" in
+        *api.github.com*)
+            vs="0.9.100 0.9.99"
+            case "$url" in */releases/tags/v*) vs=${url##*/v} ;; esac
+            for v in $vs; do
+                printf '{"tag_name": "v%s",\n' "$v"
+                for a in xibe-linux-x86_64 xibe-linux-aarch64 xibe-linux-i686 xibe-macos-arm64 xibe-macos-x86_64 SHA256SUMS; do
+                    printf ' "browser_download_url": "https://github.com/xibe-ai/xibe/releases/download/v%s/%s",\n' "$v" "$a"
+                done
+                printf '}\n'
+            done ;;
+        */SHA256SUMS)
+            [ -n "${FAKE_NOSUMS:-}" ] && exit 22
+            for a in xibe-linux-x86_64 xibe-linux-aarch64 xibe-linux-i686 xibe-macos-arm64 xibe-macos-x86_64; do
+                h=$(body "${url%/*}/$a" | sha)
+                [ -n "${FAKE_BADSUM:-}" ] && h=$(printf '%064d' 0)
+                printf '%s  %s\n' "$h" "$a"
+            done ;;
+        *) body "$url" ;;
+    esac
+}
+if [ -n "$out" ]; then emit > "$out"; else emit; fi
+EOF
+printf '#!/bin/sh\nexit 1\n' > "$fake/git"
+chmod +x "$fake/curl" "$fake/git"
+install_sh() { PATH="$fake:$PATH" sh "$src/install.sh" "$@" >"$tmp/out" 2>&1; }
+ver() { "$1/bin/xibe" --version 2>/dev/null || true; }
+
+P="$tmp/p1"; install_sh --prefix "$P" || true
+check "installer takes the newest release, not the highest string" '[ "$(ver "$P")" = "xibe 0.9.100" ]'
+check "installer links the old command name" '[ -L "$P/bin/agentty" ]'
+check "installer leaves nothing staged behind" '[ -z "$(ls -A "$P/bin" | grep -v -x -e xibe -e agentty)" ]'
+
+P="$tmp/p2"; install_sh --prefix "$P" --version v0.9.99 || true
+check "installer honours a pinned version" '[ "$(ver "$P")" = "xibe 0.9.99" ]'
+
+P="$tmp/p3"; FAKE_BADSUM=1 install_sh --prefix "$P" && rc=0 || rc=$?
+check "a wrong checksum installs nothing" '[ "$rc" != 0 ] && [ ! -e "$P/bin/xibe" ]'
+
+P="$tmp/p4"; FAKE_NOSUMS=1 install_sh --prefix "$P" && rc=0 || rc=$?
+check "no checksum file installs nothing" '[ "$rc" != 0 ] && [ ! -e "$P/bin/xibe" ]'
+FAKE_NOSUMS=1 install_sh --prefix "$P" --no-verify || true
+check "--no-verify installs it anyway" '[ "$(ver "$P")" = "xibe 0.9.100" ]'
+
+# A download that won't run must not cost the install that does. (git is a
+# stand-in that fails, so the source-build fallback stops at its first step.)
+P="$tmp/p1"; FAKE_BROKEN=1 install_sh --prefix "$P" && rc=0 || rc=$?
+check "a binary that won't run leaves the old one" '[ "$rc" != 0 ] && [ "$(ver "$P")" = "xibe 0.9.100" ]'
+
+# Half a script (a dropped connection under `curl | sh`) runs nothing.
+P="$tmp/p5"; head -c 6000 "$src/install.sh" | PATH="$fake:$PATH" sh -s -- --prefix "$P" >/dev/null 2>&1 && rc=0 || rc=$?
+check "a truncated installer does nothing" '[ "$rc" != 0 ] && [ ! -e "$P" ]'
 
 exit "$fail"

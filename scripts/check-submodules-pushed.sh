@@ -33,7 +33,7 @@ checked=0
 
 # `git submodule status` prints "<sha> <path> (<describe>)"; the sha may carry
 # a leading marker (-, +, U) which we strip.
-git submodule status | while read -r sha path _rest; do
+git submodule status --recursive | while read -r sha path _rest; do
     sha=${sha#[-+U]}
     [ -d "$path" ] || continue
     checked=$((checked + 1))
@@ -63,7 +63,7 @@ git submodule status | while read -r sha path _rest; do
 done
 
 # The while loop runs in a subshell, so recount here for the exit status.
-missing=$(git submodule status | while read -r sha path _rest; do
+missing=$(git submodule status --recursive | while read -r sha path _rest; do
     sha=${sha#[-+U]}
     [ -d "$path" ] || continue
     if [ -z "$(cd "$path" && git branch -r --contains "$sha" 2>/dev/null)" ]; then

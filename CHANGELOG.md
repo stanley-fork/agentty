@@ -13,6 +13,17 @@ All notable changes to xibe (called agentty up to 0.9.77). Versions follow [SemV
   is done.
 
 ### Fixed
+- **`web_fetch` can't ride a provider's connection to a private address.**
+  The check that keeps web tools off private and metadata addresses runs
+  when a connection is opened. A provider configured on a hostname that
+  resolves to such an address left an open connection behind, and a
+  `web_fetch` of the same host and port reused it unchecked.
+- **Editing a private file keeps it private throughout.** The new contents
+  of a `0600` file were written to a world-readable temp file first, and
+  only then given the file's mode.
+- **The installer picks the newest release once versions reach three
+  digits.** It chose by string order, where `v0.9.99` sorts above
+  `v0.9.100`.
 - **Download links work while a release is building.** A new release was
   marked latest the moment it was created, an hour or more before its
   binaries were on it, so `releases/latest/download/…` (the Windows

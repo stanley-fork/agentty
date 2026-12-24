@@ -298,7 +298,11 @@ std::string write_file(const fs::path& p, std::string_view content) {
     int fd = -1;
     for (int attempt = 0; attempt < 16 && fd < 0; ++attempt) {
         tmp = tmp_name(attempt);
-        fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
+        // An existing file's temp is born private and gets the file's own
+        // mode once written (below). Born 0644, a 0600 file's new contents
+        // were readable by everyone for as long as the write took.
+        fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC,
+                    had_mode ? 0600 : 0644);
         if (fd < 0 && errno != EEXIST) break;
     }
     if (fd < 0)

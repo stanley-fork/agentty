@@ -651,6 +651,25 @@ int main() {
         check(has_git, "markers: .git present");
     }
 
+#ifndef _WIN32
+    // ── rewriting a private file never widens it ───────────────────────────────────
+    // The new contents go to a temp file that is renamed over the old one.
+    // The result keeps the file's mode, and no temp is left beside it.
+    {
+        const fs::path dir = g_sandbox / "private-write";
+        fs::create_directories(dir);
+        const fs::path secret = dir / "token";
+        touch(secret);
+        ::chmod(secret.c_str(), 0600);
+        check(xibe::tools::util::write_file(secret, "new secret\n").empty(),
+              "private write: succeeds");
+        check(mode_of(secret) == 0600, "private write: mode stays 0600");
+        int entries = 0;
+        for (const auto& e : fs::directory_iterator(dir)) { (void)e; ++entries; }
+        check(entries == 1, "private write: no temp file left behind");
+    }
+#endif
+
     fs::remove_all(g_sandbox, ec);
 
     if (g_failures == 0) {

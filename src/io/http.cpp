@@ -236,10 +236,12 @@ struct Endpoint {
     std::string dial_host;  // TCP target override; empty = use host
     uint16_t    dial_port = 0; // TCP port override; 0 = use port
     // Re-validate every resolved IP against the SSRF blocklist before
-    // connect(). Carried from Request::ssrf_guard. NOT part of the pool
-    // identity below (a guarded and unguarded request to the same host would
-    // resolve to the same address anyway; the guard only ever tightens, and
-    // web-tool endpoints don't share the pool with provider traffic).
+    // connect(). Carried from Request::ssrf_guard, and part of the pool
+    // identity: the check happens when a connection is dialled, so a guarded
+    // request handed a connection an unguarded one opened would skip it. A
+    // provider configured on a hostname that resolves to a private address
+    // leaves exactly such a connection in the pool, and web_fetch of the same
+    // host and port then reached that address without being checked.
     bool        ssrf_guard = false;
 
     [[nodiscard]] std::string_view tcp_host() const noexcept {
@@ -251,7 +253,8 @@ struct Endpoint {
 
     bool operator==(const Endpoint& o) const {
         return port == o.port && host == o.host
-            && dial_port == o.dial_port && dial_host == o.dial_host;
+            && dial_port == o.dial_port && dial_host == o.dial_host
+            && ssrf_guard == o.ssrf_guard;
     }
 };
 struct EndpointHash {
@@ -263,6 +266,7 @@ struct EndpointHash {
         for (char c : e.dial_host) h = ((h << 5) + h) + static_cast<unsigned char>(c);
         h ^= static_cast<size_t>(e.port) * 0x9E3779B97F4A7C15ull;
         h ^= static_cast<size_t>(e.dial_port) * 0xBF58476D1CE4E5B9ull;
+        if (e.ssrf_guard) h ^= 0x94D049BB133111EBull;
         return h;
     }
 };
