@@ -89,6 +89,9 @@ jobs:
           HOMEBREW_NO_AUTO_UPDATE: "1"
         run: |
           set +e
+          # The image has its own openssl@3 linked; brew won't link a second
+          # version over it.
+          brew unlink openssl@3
           brew link --overwrite gcc openssl@3
           gxx="$(ls "$(brew --prefix gcc)"/bin/g++-* 2>/dev/null | grep -E 'g\+\+-[0-9]+$' | sort -V | tail -1)"
           printf '#include <string>\nint main() { return std::string("x").size() == 1 ? 0 : 1; }\n' > /tmp/probe.cpp

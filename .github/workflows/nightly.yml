@@ -384,6 +384,9 @@ jobs:
         env:
           HOMEBREW_NO_AUTO_UPDATE: "1"
         run: |
+          # The image has its own openssl@3 linked; brew won't link a second
+          # version over it.
+          brew unlink openssl@3 || true
           brew link --overwrite gcc openssl@3
           gxx="$(ls "$(brew --prefix gcc)"/bin/g++-* | grep -E 'g\+\+-[0-9]+$' | sort -V | tail -1)"
           "$gxx" --version | head -1
