@@ -609,6 +609,25 @@ def scenario_cancel(xibe, schema, cwd):
         expect("tool_call" in order and first_text > order.index("tool_call"),
                "queued prompt ran after the first turn")
 
+        # /new takes its turn as well. Sent while a turn runs, it used to
+        # clear the context under that turn, whose reply then landed in the
+        # "fresh" conversation.
+        mark = len(c.updates)
+        a = c.send_request("session/prompt", {"sessionId": sid,
+                           "prompt": [{"type": "text", "text": "run slow"}]})
+        n = c.send_request("session/prompt", {"sessionId": sid,
+                           "prompt": [{"type": "text", "text": "/new"}]})
+        ra, rn = c.wait_response(a, 60), c.wait_response(n, 60)
+        expect(ra and (ra.get("result") or {}).get("stopReason") == "end_turn", f"turn before /new ends ({ra})")
+        expect(rn and (rn.get("result") or {}).get("stopReason") == "end_turn", f"/new ends ({rn})")
+        since = [u for s, u in c.updates[mark:] if s == sid]
+        slow = [i for i, u in enumerate(since) if u.get("toolCallId") == "call_slow"]
+        fresh = [i for i, u in enumerate(since)
+                 if u.get("sessionUpdate") == "agent_message_chunk"
+                 and "fresh conversation" in ((u.get("content") or {}).get("text") or "")]
+        expect(bool(slow) and bool(fresh) and fresh[0] > slow[-1],
+               f"/new cleared the context after the running turn (slow={slow[-1:]}, fresh={fresh[:1]})")
+
         # A queued prompt is cancelled with the running one.
         a = c.send_request("session/prompt", {"sessionId": sid,
                            "prompt": [{"type": "text", "text": "run slow"}]})

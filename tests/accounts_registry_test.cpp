@@ -12,6 +12,8 @@
 
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <string>
 #include <vector>
 #if !MAYA_OS_WINDOWS
@@ -92,6 +94,51 @@ TEST_CASE("accounts registry list/upsert/get/remove/set_active") {
     // Reject empty provider/label.
     CHECK(!acc::upsert(::xibe::IoAccess::grant(), agtest::cap(), "", "x", "s"), "upsert rejects empty provider");
     CHECK(!acc::upsert(::xibe::IoAccess::grant(), agtest::cap(), "anthropic", "", "s"), "upsert rejects empty label");
+
+    fs::remove_all(root);
+}
+
+// A registry that is there but can't be read (sealed on another machine,
+// damaged) parsed as empty, and the next change wrote that one change over
+// every saved account.
+TEST_CASE("accounts registry: an unreadable file is kept, not replaced by one account") {
+    auto root = fs::temp_directory_path() /
+                ("xibe_accounts_u_" + std::to_string(::getpid()));
+    fs::remove_all(root);
+    fs::create_directories(root);
+    ::setenv("XIBE_HOME", root.c_str(), 1);
+    ::setenv("HOME", root.c_str(), 1);
+    ::unsetenv("XIBE_USE_KEYSTORE");
+
+    const fs::path reg = acc::path();
+    fs::create_directories(reg.parent_path());
+    const std::string old = "not a registry this xibe can read";
+    { std::ofstream(reg, std::ios::binary) << old; }
+
+    CHECK(acc::upsert(::xibe::IoAccess::grant(), agtest::cap(), "anthropic", "work", R"({"method":"oauth"})"),
+          "a new account can still be saved");
+    CHECK(acc::list(::xibe::IoAccess::grant()).size() == 1, "and reads back");
+
+    auto copies = [&] {
+        std::vector<fs::path> out;
+        const std::string prefix = reg.filename().string() + ".unreadable-";
+        for (const auto& e : fs::directory_iterator(reg.parent_path()))
+            if (e.path().filename().string().starts_with(prefix)) out.push_back(e.path());
+        return out;
+    };
+    const auto kept = copies();
+    CHECK(kept.size() == 1, "the unreadable file is kept beside the new one");
+    if (!kept.empty()) {
+        std::ifstream in{kept.front(), std::ios::binary};
+        const std::string got((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        CHECK(got == old, "byte for byte");
+    }
+
+    // The registry reads fine now: later changes keep nothing aside.
+    CHECK(acc::upsert(::xibe::IoAccess::grant(), agtest::cap(), "anthropic", "home", R"({"method":"api_key"})"),
+          "second upsert");
+    CHECK(copies().size() == 1, "no second copy once the file is readable");
+    CHECK(acc::list(::xibe::IoAccess::grant()).size() == 2, "both accounts are there");
 
     fs::remove_all(root);
 }

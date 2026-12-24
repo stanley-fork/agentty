@@ -13,6 +13,41 @@ All notable changes to xibe (called agentty up to 0.9.77). Versions follow [SemV
   is done.
 
 ### Fixed
+- **Two xibes on one conversation: the second one's first message no
+  longer erases the first one's.** xibe notices another process writing
+  the same conversation by the size of its log, which it only knew after
+  saving once. A window that had opened a conversation and not yet sent
+  anything had nothing to compare, and its first save replaced the log
+  with its own copy: whatever the other window had added since was gone.
+  The size is now recorded when the conversation is loaded.
+- **On macOS, sandboxed commands no longer inherit your API keys.**
+  Linux and Windows hand a sandboxed command a filtered environment. On
+  macOS the command is wrapped instead, and it started with all of
+  xibe's: an exported `ANTHROPIC_API_KEY`, the ssh agent's socket,
+  everything the env scope was set to keep out. The wrapper now unsets
+  each of those before the command runs.
+- **Hooks see the tool calls a `script` makes.** A `PreToolUse` hook that
+  blocked `read` or `grep` saw only the outer `script` call, and
+  `tools.read(...)` inside it went through. Each call from a script now
+  runs the hooks; one that asks for confirmation is refused, since a
+  script cannot be asked.
+- **Saved accounts and keys survive a file that won't open.** When
+  `accounts.json` or the provider-key vault could not be read (sealed on
+  another machine, or its key unavailable at that moment) it counted as
+  empty, and the next sign-in wrote that one account over all of them.
+  The unreadable file is now kept beside the new one as
+  `<name>.unreadable-<time>`, and nothing is written if it can't be.
+- **A background report stays with its conversation.** A subagent's
+  report or a background command's exit, held while a turn was running,
+  was delivered into whichever conversation was open when the turn
+  ended: start a new one with Ctrl+N and it arrived there, and could
+  start a turn about it. It now waits for the conversation it belongs
+  to. One that arrived while another conversation was loading was
+  dropped; it is kept too.
+- **`/new` from an editor waits for the running turn.** Over ACP it
+  cleared the conversation at once, under a turn still running, whose
+  reply and tool results then landed in the new one. It queues like any
+  other prompt now.
 - **An update is never installed without a checksum.** When the release
   check could not supply GitHub's digest for the binary (the API was
   unreachable or rate-limited), the updater downloaded and installed it

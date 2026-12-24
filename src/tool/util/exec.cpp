@@ -958,7 +958,7 @@ class JaalExec final : public mt::Exec {
 #elif MAYA_OS_APPLE
         namespace sb = xibe::tools::util::sandbox;
         if (sb::is_active()) {
-            auto wrapped = sb::wrap_argv_for_exec(run.argv, run.cwd, roots);
+            auto wrapped = sb::wrap_argv_for_exec(run.argv, run.cwd, roots, {}, run.env);
             if (!wrapped) return "sandbox: " + wrapped.error();
             run.argv = std::move(*wrapped);
         }
@@ -1077,7 +1077,7 @@ std::optional<std::string> confine_child(ChildRun& run, const std::vector<std::s
     namespace sb = xibe::tools::util::sandbox;
     if (sb::is_active()) {
         if (run.pass_fd >= 0) return "sandbox: descriptor passthrough is not supported on macOS";
-        auto wrapped = sb::wrap_argv_for_exec(run.argv, run.cwd, extra_roots);
+        auto wrapped = sb::wrap_argv_for_exec(run.argv, run.cwd, extra_roots, {}, run.env);
         if (!wrapped) return "sandbox: " + wrapped.error();
         run.argv = std::move(*wrapped);
     }

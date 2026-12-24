@@ -215,6 +215,53 @@ TEST_CASE("bg reducer: a job started in another thread reports there, not here")
     CHECK(off.d.parked_agent_reports.empty());
 }
 
+TEST_CASE("bg reducer: a notice held for a turn stays with its thread when another is opened") {
+    // Held notices carry no thread id. Starting a new thread mid-turn kept
+    // them, and they were delivered into whatever thread came next.
+    install_stub_deps();
+    const std::string report = "[subagent] explorer finished: the report";
+    auto m = idle_model("turn");
+    m.s.phase = phase::ExecutingTool{phase::Active{}};
+    m = send(std::move(m), Msg{BackgroundJobDone{"proc-1", kNotice, false, "t-bg"}});
+    m = send(std::move(m), Msg{BackgroundJobDone{"sa-1", report, true, "t-bg"}});
+    REQUIRE(m.d.pending_bg_notices.size() == 1);
+    REQUIRE(m.d.pending_agent_reports.size() == 1);
+
+    m = send(std::move(m), Msg{NewThread{}});
+    CHECK(m.d.pending_bg_notices.empty());
+    CHECK(m.d.pending_agent_reports.empty());
+    CHECK_FALSE(any_user_has(m, kNotice));
+    CHECK_FALSE(any_user_has(m, report));
+    REQUIRE(m.d.parked_agent_reports["t-bg"].size() == 2);
+
+    // Opening that thread again is when they arrive.
+    Thread back;
+    back.id = ThreadId{"t-bg"};
+    m.s.loading_thread = back.id;
+    m.s.thread_loading = true;
+    m = send(std::move(m), Msg{ThreadLoaded{std::move(back)}});
+    CHECK(any_user_has(m, kNotice));
+    CHECK(any_user_has(m, report));
+    CHECK(m.d.parked_agent_reports.find("t-bg") == m.d.parked_agent_reports.end());
+}
+
+TEST_CASE("bg reducer: a notice that arrives while a thread loads is not lost") {
+    // submit_message refuses to send while a load is in flight, so with
+    // notify=turn the notice was put in the composer, refused, and dropped.
+    install_stub_deps();
+    auto m = idle_model("turn");
+    m.s.loading_thread = ThreadId{"t-next"};
+    m.s.thread_loading = true;
+    m = send(std::move(m), Msg{BackgroundJobDone{"proc-1", kNotice, false, "t-bg"}});
+    CHECK_FALSE(any_user_has(m, kNotice));
+    REQUIRE(m.d.parked_agent_reports["t-bg"].size() == 1);
+
+    // The load fails: this thread stays open, and hears it now.
+    m = send(std::move(m), Msg{ThreadLoaded{Thread{}}});
+    CHECK_FALSE(m.s.thread_loading);
+    CHECK(any_user_has(m, kNotice));
+}
+
 TEST_CASE("bg reducer: a job the user stopped is told to the model without a turn") {
     install_stub_deps();
     const auto said = bg::format_stopped("proc-1", "npm run dev");

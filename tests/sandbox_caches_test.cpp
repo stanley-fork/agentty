@@ -17,6 +17,8 @@
 
 #include "xibe/tool/util/sandbox_caches.hpp"
 #include "xibe/tool/util/sandbox_git_identity.hpp"
+#include "xibe/tool/util/sandbox_claybin.hpp"
+#include "xibe/domain/sandbox_config.hpp"
 
 #include <fstream>
 
@@ -81,6 +83,35 @@ TEST_CASE("git identity file: written inside the workspace, never through a syml
 
     std::error_code ec;
     fs::remove_all(root, ec);
+}
+
+TEST_CASE("env filter as env(1) arguments: refused names are unset, the request's are not") {
+    // What the macOS wrapper puts in front of a command, since that child
+    // starts with all of xibe's environment.
+    namespace cb = xibe::tools::util::sandbox::claybin_backend;
+    const std::string_view inherited[] = {
+        "ANTHROPIC_API_KEY=sk-x", "GROQ_API_KEY=g", "SSH_AUTH_SOCK=/tmp/agent",
+        "PATH=/usr/bin:/bin", "HOME=/Users/u", "OPENAI_API_KEY=o", "=odd", "NOEQUALS",
+    };
+    const std::pair<std::string, std::string> request[] = {{"OPENAI_API_KEY", "from-the-request"}};
+    const auto args = cb::env_unset_args(
+        inherited, static_cast<int>(xibe::sandbox_cfg::EnvScope::Toolchain), {}, request);
+    auto unsets = [&](std::string_view name) {
+        for (std::size_t i = 0; i + 1 < args.size(); i += 2)
+            if (args[i] == "-u" && args[i + 1] == name) return true;
+        return false;
+    };
+    REQUIRE(args.size() % 2 == 0);
+    CHECK(unsets("ANTHROPIC_API_KEY"));
+    CHECK(unsets("GROQ_API_KEY"));          // any *_API_KEY, not a fixed list
+    CHECK(unsets("SSH_AUTH_SOCK"));
+    CHECK_FALSE(unsets("PATH"));
+    CHECK_FALSE(unsets("HOME"));
+    // The request set this name itself: unsetting it would drop its value.
+    CHECK_FALSE(unsets("OPENAI_API_KEY"));
+    // Entries that are not NAME=VALUE never become an argument.
+    CHECK_FALSE(unsets(""));
+    CHECK_FALSE(unsets("NOEQUALS"));
 }
 
 TEST_CASE("sandbox caches: where the parent directory lives") {

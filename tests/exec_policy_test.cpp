@@ -327,6 +327,29 @@ TEST_CASE("exec: the request's env reaches a sandboxed child") {
 #endif
 }
 
+#if !MAYA_OS_WINDOWS
+TEST_CASE("exec: a sandboxed child does not inherit the provider's key") {
+    // The same promise on every backend: Linux hands the guest a filtered
+    // environment, macOS wraps the argv and has to unset what the filter
+    // refuses. An exported key is what xibe's own environment looks like for
+    // most users.
+    namespace sb = xibe::tools::util::sandbox;
+    if (!sb::init(sb::Mode::On) || !sb::is_active()) return;
+    ::setenv("ANTHROPIC_API_KEY", "sk-canary-not-a-key", 1);
+    ::setenv("AGT_CANARY_API_KEY", "canary", 1);
+    auto e = xibe::tools::util::make_exec();
+    auto r = e->run(mt::Call{}, {.program = {"/bin/sh", {"-c",
+                         "printf '%s|%s|%s' \"${ANTHROPIC_API_KEY:-none}\" "
+                         "\"${AGT_CANARY_API_KEY:-none}\" \"$AGT_PROBE\""}},
+                                 .cwd = "/tmp",
+                                 .env = {{"AGT_PROBE", "kept"}},
+                                 .budgets = {.idle = 10s, .wall = 20s}});
+    ::unsetenv("ANTHROPIC_API_KEY");
+    ::unsetenv("AGT_CANARY_API_KEY");
+    CHECK_MESSAGE(r.output == "none|none|kept", "child saw: " << r.output);
+}
+#endif
+
 // A background session under the sandbox makes a brokered syscall (kill).
 // The kernel parks the guest until the supervisor answers, so a session
 // nobody services never gets past it.

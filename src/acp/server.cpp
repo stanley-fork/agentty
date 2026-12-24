@@ -2472,17 +2472,46 @@ void AgentServer::on_prompt(const Cap& cap, const a::PromptParams& p, Responder 
         while (!t.empty() && std::isspace(static_cast<unsigned char>(t.back())))  t.remove_suffix(1);
         if (t == "/new") {
             // A fresh context in the same session: the client keeps its tab.
-            with_session(cap, sid, [](Session& s) {
-                s.thread.messages.clear();
-                s.thread.compactions.clear();
-                s.warned_context = false;
-                return true;
-            });
-            persist(cap, sid);
-            send_update(cap, sid, a::SU_AgentMessageChunk{
-                text_block("Started a fresh conversation. Earlier messages are no longer "
-                           "sent to the model."), a::Nothing});
-            resp.ok(cap, a::PromptResult{a::StopReason::EndTurn, json::object()});
+            // It takes its turn like any other prompt. Clearing on the spot
+            // emptied the context under a turn still running, whose reply
+            // and tool results then landed in the "fresh" conversation and
+            // were sent to the model from there on.
+            std::string rid = jsonrpc::to_json(resp.id()).dump();
+            register_prompt(cap, sid, rid);
+            util::run_isolated_detached("acp.new",
+                [](const maya::unlocked& cap, std::stop_token, maya::co_owned<AgentServer> self,
+                   std::string sid, std::string rid, Responder r) {
+                    try {
+                        const bool mine = self->acquire_turn(cap, sid, rid).has_value();
+                        if (mine)
+                            self->with_session(cap, sid, [](Session& s) {
+                                s.thread.messages.clear();
+                                s.thread.compactions.clear();
+                                s.warned_context = false;
+                                return true;
+                            });
+                        self->release_turn(cap, sid, rid);
+                        if (!mine) {   // cancelled while it waited, or the session is gone
+                            if (self->with_session(cap, sid, [](Session&) { return true; }))
+                                r.ok(cap, a::PromptResult{a::StopReason::Cancelled, json::object()});
+                            else
+                                r.error(cap, a::errc::InvalidParams, "unknown sessionId: " + sid);
+                            return;
+                        }
+                        self->persist(cap, sid);
+                        self->send_update(cap, sid, a::SU_AgentMessageChunk{
+                            text_block("Started a fresh conversation. Earlier messages are no "
+                                       "longer sent to the model."), a::Nothing});
+                        r.ok(cap, a::PromptResult{a::StopReason::EndTurn, json::object()});
+                    } catch (const std::exception& e) {
+                        self->release_turn(cap, sid, rid);
+                        r.error(cap, a::errc::InternalError, std::string{"/new failed: "} + e.what());
+                    } catch (...) {
+                        self->release_turn(cap, sid, rid);
+                        r.error(cap, a::errc::InternalError, "/new failed");
+                    }
+                }, maya::co_owned<AgentServer>::of(*this), std::move(sid), std::move(rid),
+                std::move(resp));
             return;
         }
         if (t == "/compact" || t.starts_with("/compact ")) {

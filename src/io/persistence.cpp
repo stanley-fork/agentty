@@ -2512,6 +2512,13 @@ struct WriterState {
     // tail-only job; the worker writes it after a verified save. Dropped on
     // delete, and on any failure.
     std::unordered_map<std::string, LogState> known;
+    // The log's size when this process last LOADED a thread it has not
+    // written yet. `known` only exists after a write, so without this the
+    // first save after opening a thread had nothing to compare the log
+    // against, and rewrote it from the copy in memory: whatever another
+    // xibe had added since the load was gone. Dropped at the first good
+    // write, when `known` takes over.
+    std::unordered_map<std::string, std::uintmax_t> loaded;
     // Fingerprints of the newest save ACCEPTED per thread (queued or done).
     // A delta must extend it. Dropped with `known`, so the next one is full.
     std::unordered_map<std::string, std::vector<std::uint64_t>> latest;
@@ -2660,7 +2667,20 @@ struct AsyncWriter {
     }
 
     void forget(const maya::below<maya::leaf>& cap, const std::string& key) {
-        st.with(cap, [](WriterState& s, std::string k) { s.known.erase(k); s.latest.erase(k); }, key);
+        st.with(cap, [](WriterState& s, std::string k) {
+            s.known.erase(k); s.latest.erase(k); s.loaded.erase(k);
+        }, key);
+    }
+
+    // A thread was just read from disk and its log was `bytes` long before
+    // the read began. Only until this process writes it: after that `known`
+    // describes the log, and a reload must not replace what it says.
+    void note_loaded(const maya::below<maya::leaf>& cap, const std::string& key,
+                     std::uintmax_t bytes) {
+        if (bytes == 0) return;
+        st.with(cap, [](WriterState& s, std::string k, std::uintmax_t b) {
+            if (!s.known.contains(k)) s.loaded[k] = b;
+        }, key, bytes);
     }
 
     // The thread is being deleted: drop its queued save, and have the worker
@@ -2668,6 +2688,7 @@ struct AsyncWriter {
     void cancel_saves(const maya::below<maya::leaf>& cap, const std::string& key) {
         st.with(cap, [](WriterState& s, std::string k) {
             s.known.erase(k);
+            s.loaded.erase(k);
             s.latest.erase(k);
             s.indexed.erase(k);
             s.pending.erase(k);
@@ -2848,8 +2869,10 @@ void AsyncWriter::run(const maya::unlocked& cap) {
                      : std::nullopt;
         std::vector<std::uint64_t> fps = std::move(next.fps);
         next.expect_bytes = st.with(cap, [](WriterState& s, std::string k) -> std::uintmax_t {
-            const auto it = s.known.find(k);
-            return it == s.known.end() ? 0 : it->second.bytes;
+            if (const auto it = s.known.find(k); it != s.known.end()) return it->second.bytes;
+            // Never written here: what the log measured when it was loaded.
+            const auto l = s.loaded.find(k);
+            return l == s.loaded.end() ? 0 : l->second;
         }, key);
         next.merge_only = st.with(cap, [](WriterState& s, std::string k) {
             return s.merging.contains(k);
@@ -2918,6 +2941,8 @@ void AsyncWriter::run(const maya::unlocked& cap) {
             }
             if (!good || conflict) { s.known.erase(k); s.latest.erase(k); }
             else { s.known[k].fps = std::move(fps); s.known[k].bytes = bytes; }
+            // Written: the log is no longer what the load saw.
+            if (good) s.loaded.erase(k);
             if (ik) s.indexed[k] = std::move(*ik);
             return false;
         }, key, ok, retitle, std::move(fps), std::move(idx), conflict, merged, bytes);
@@ -3066,6 +3091,11 @@ std::optional<Thread> load_thread_by_id(Io io, const maya::unlocked& cap, const 
     if (!is_safe_file_id(id.value)) return std::nullopt;
     if (id.value.empty()) return std::nullopt;
 
+    // Measured BEFORE the log is opened: a save that lands during the read
+    // leaves the log longer than this, and our first save then merges
+    // rather than trusting a copy that may or may not hold it.
+    const std::uintmax_t at_load = log_bytes_of(id);
+
     // Prefer the log. A thread has one only after it has been saved since
     // the format landed, so this is a per-thread migration front rather
     // than a flag day — both readers stay live indefinitely.
@@ -3084,6 +3114,7 @@ std::optional<Thread> load_thread_by_id(Io io, const maya::unlocked& cap, const 
                     "using the legacy document", id.value);
         } else {
             Thread t = log->load_thread(cap);
+            async_writer().note_loaded(cap, id.value, at_load);
             // A log whose metadata sidecar was lost still knows its own id.
             if (t.id.value.empty()) t.id = id;
             AGT_LOG(Persist, Debug, "thread.load",

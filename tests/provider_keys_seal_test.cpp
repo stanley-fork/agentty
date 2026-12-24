@@ -142,6 +142,34 @@ TEST_CASE("provider keys seal: legacy plaintext settings are migrated + stripped
     CHECK(after.provider_keys.at("groq") == "gsk-legacy-plaintext-key");
 }
 
+TEST_CASE("provider keys seal: a vault that won't open is kept, not replaced") {
+    // Sealed on another machine, or the key isn't available right now: it
+    // loads as "no keys", and the next save used to write just the new key
+    // over every saved one.
+    TmpHome home;
+    fs::create_directories(home.vault_file().parent_path());
+    const std::string old = "sealed somewhere this xibe cannot open";
+    { std::ofstream(home.vault_file(), std::ios::binary) << old; }
+
+    store::Settings s;
+    // A provider no other case here saves: the settings writer remembers
+    // what it last wrote, and a repeat of the same key would write nothing.
+    s.provider_keys["mistral"] = "msk-live-mistral-secret-key-00000000";
+    persistence::save_settings(::xibe::IoAccess::grant(), agtest::cap(), s);
+
+    CHECK(persistence::load_settings(::xibe::IoAccess::grant()).provider_keys.count("mistral") == 1);
+    std::string kept;
+    int copies = 0;
+    const std::string prefix = home.vault_file().filename().string() + ".unreadable-";
+    for (const auto& e : fs::directory_iterator(home.vault_file().parent_path()))
+        if (e.path().filename().string().starts_with(prefix)) {
+            kept = TmpHome::slurp(e.path());
+            ++copies;
+        }
+    CHECK(copies == 1);
+    CHECK(kept == old);
+}
+
 TEST_CASE("provider keys seal: sign-out clears the vault at rest") {
     TmpHome home;
 

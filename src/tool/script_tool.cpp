@@ -25,6 +25,7 @@
 #include <mcp/tools/util/utf8.hpp>
 
 #include "xibe/domain/sandbox_config.hpp"
+#include "xibe/tool/hooks.hpp"                // PreToolUse: a bridged call is a tool call
 #include "xibe/tool/tool.hpp"                 // DynamicDispatch: the one way a tool body runs
 #include "xibe/tool/util/exec.hpp"            // run_child, confine_child
 #include "xibe/tool/util/fs_helpers.hpp"      // workspace_root, project_root
@@ -367,10 +368,30 @@ const ToolDef& def() {
                 const auto td = tools::find(name);
                 if (auto why = refusal(td ? td.def : nullptr, name, net_ok); !why.empty())
                     return std::unexpected(ToolError::denied(std::move(why)));
+                // PreToolUse hooks, as for a call the model makes directly.
+                // Without this a hook that keeps `read` out of a directory
+                // saw only the outer `script` call, and `tools.read(...)`
+                // inside it returned the file. Nobody can answer a prompt
+                // from in here, so "ask" denies, as in a headless run.
+                nlohmann::json args = a;
+                {
+                    using P = hooks::PreToolDecision::Permission;
+                    const auto stop = ctx.merged_stop();
+                    auto pre = hooks::run_pre_tool(name, args, {}, {}, stop->get_token());
+                    if (pre.permission == P::Deny)
+                        return std::unexpected(ToolError::denied(
+                            "blocked by PreToolUse hook: " + pre.reason));
+                    if (pre.permission == P::Ask)
+                        return std::unexpected(ToolError::denied(
+                            "a PreToolUse hook asked for confirmation, which a call made "
+                            "from a script cannot get"
+                            + (pre.reason.empty() ? std::string{} : ": " + pre.reason)));
+                    if (pre.updated_args) args = std::move(*pre.updated_args);
+                }
                 CallContext sub = ctx;
                 sub.progress = {};
                 sub.children = {};
-                return ::xibe::tool::DynamicDispatch::execute_with(cap, td, name, a, sub);
+                return ::xibe::tool::DynamicDispatch::execute_with(cap, td, name, args, sub);
             };
             run.bridge_fd = chan.our_end;
             run.on_bridge_line = [&bridge](std::string_view line) { return bridge.handle_line(line); };

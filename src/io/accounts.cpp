@@ -48,13 +48,21 @@ struct Registry {
     }
 };
 
-Registry parse_registry(const std::optional<std::string>& file) {
+// `unreadable` (optional) is set when there IS a file and it could not be
+// read: sealed for another machine or under a key that is not available
+// right now, tampered with, or not the document it should be. That is not
+// the same as an empty registry, and the writer must know the difference.
+Registry parse_registry(const std::optional<std::string>& file, bool* unreadable = nullptr) {
     Registry reg;
+    if (unreadable) *unreadable = false;
     if (!file || file->empty()) return reg;
     std::string body;
     if (crypt::looks_sealed(*file)) {
         auto pt = crypt::unseal(*file);
-        if (!pt) return reg;                // tampered / wrong machine
+        if (!pt) {                          // tampered / wrong machine
+            if (unreadable) *unreadable = true;
+            return reg;
+        }
         body = std::move(*pt);
     } else {
         body = *file;                       // legacy plaintext
@@ -76,6 +84,7 @@ Registry parse_registry(const std::optional<std::string>& file) {
         for (const auto& [prov, lbl] : active.items())
             reg.set_active(prov, lbl.get<std::string>());
     } catch (...) {
+        if (unreadable) *unreadable = true;
         return Registry{};
     }
     return reg;
@@ -94,7 +103,6 @@ std::optional<std::string> serialise(const Registry& reg) {
 }
 
 Registry read_registry(Io io) { return parse_registry(persistence::read_file(io, registry_path())); }
-Registry read_registry_in_section() { return parse_registry(persistence::peek_file(registry_path())); }
 
 persistence::Lane& registry_lane() {
     static persistence::Lane l;
@@ -109,10 +117,23 @@ bool mutate(const lock_levels::below_file_lane& cap, F edit, Args... args) {
     (void)edit;
     return persistence::with_shared_file(cap, registry_lane(), registry_path(),
         [](const maya::held<lock_levels::file_lane>&, persistence::Held, Args... a) {
-            Registry reg = read_registry_in_section();
+            const auto file = persistence::peek_file(registry_path());
+            bool unreadable = false;
+            Registry reg = parse_registry(file, &unreadable);
             if (!F{}(reg, std::move(a)...)) return false;
             const auto bytes = serialise(reg);
             if (!bytes) return false;
+            // What is on disk could not be read, so `reg` holds this one
+            // change and nothing else. Writing it used to replace every
+            // saved account with it. The old file is kept beside the new one
+            // first (it may open again: on the machine it was sealed on, or
+            // once the key is back), and if it can't be kept, nothing is
+            // written.
+            if (unreadable
+                && !persistence::detail::write_in_section(
+                       registry_path().string() + ".unreadable-" + std::to_string(now_ms()),
+                       *file, {.durability = persistence::Durability::Durable, .mode = 0600}))
+                return false;
             return persistence::detail::write_in_section(registry_path().string(), *bytes,
                 {.durability = persistence::Durability::Durable, .mode = 0600});
         }, std::move(args)...);

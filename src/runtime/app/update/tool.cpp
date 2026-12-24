@@ -1329,6 +1329,16 @@ Cmd tool_update(Model& m, msg::ToolMsg tm) {
 
 Cmd deliver_bg_notices_idle(Model& m, std::vector<std::string> notices) {
     if (notices.empty()) return Cmd::none();
+    // Another thread is loading: the transcript is about to be replaced, and
+    // submit_message refuses to send while it is, so with notify=turn the
+    // notice went nowhere (the composer got the user's draft back and the
+    // text was gone). It is for the thread still open; park it there and it
+    // arrives when that thread is next opened, or stays open.
+    if (m.s.thread_loading) {
+        auto& parked = m.d.parked_agent_reports[m.d.current.id.value];
+        for (auto& n : notices) parked.push_back(std::move(n));
+        return Cmd::none();
+    }
     const bool only_user_stops = std::ranges::all_of(notices, tools::bg_jobs::is_user_stop);
     std::string text;
     for (auto& n : notices) {

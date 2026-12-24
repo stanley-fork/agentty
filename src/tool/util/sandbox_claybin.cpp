@@ -185,6 +185,26 @@ bool box_env_keeps(std::string_view key, int env_scope,
     return cfg::env_allowed(static_cast<cfg::EnvScope>(env_scope), key, keep, value);
 }
 
+std::vector<std::string> env_unset_args(
+        std::span<const std::string_view> inherited, int env_scope,
+        std::span<const std::string> keep,
+        std::span<const std::pair<std::string, std::string>> request_env) {
+    std::vector<std::string> out;
+    for (const std::string_view kv : inherited) {
+        const auto eq = kv.find('=');
+        if (eq == 0 || eq == std::string_view::npos) continue;
+        const std::string_view key = kv.substr(0, eq);
+        if (box_env_keeps(key, env_scope, keep, kv.substr(eq + 1))) continue;
+        bool requested = false;
+        for (const auto& [k, v] : request_env)
+            if (k == key) { requested = true; break; }
+        if (requested) continue;
+        out.emplace_back("-u");
+        out.emplace_back(key);
+    }
+    return out;
+}
+
 #if MAYA_OS_APPLE
 
 // The darwin proxy. ONE per xibe process, not one per command as on Linux:

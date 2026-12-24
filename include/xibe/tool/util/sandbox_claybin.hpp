@@ -38,6 +38,17 @@ namespace xibe::tools::util::sandbox::claybin_backend {
                                  std::span<const std::string> keep,
                                  std::string_view value = {}) noexcept;
 
+// env(1) arguments (`-u NAME` pairs) that take out of a child's environment
+// every variable of `inherited` ("NAME=VALUE" entries) box_env_keeps refuses.
+// For the spawns that cannot hand the child a built environment and wrap its
+// argv instead (macOS, through sandbox-exec): the child would otherwise
+// inherit all of xibe's, provider keys included. A name the request sets
+// itself is left alone, since unsetting it would drop the request's value.
+[[nodiscard]] std::vector<std::string> env_unset_args(
+    std::span<const std::string_view> inherited, int env_scope,
+    std::span<const std::string> keep,
+    std::span<const std::pair<std::string, std::string>> request_env);
+
 #if !MAYA_OS_APPLE
 // clay::probe_host() calls made for spawns (each forks probe children).
 // A work budget for tests: back-to-back spawns must share one probe.

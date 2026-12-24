@@ -10,6 +10,7 @@
 
 #include "xibe/auth/keys.hpp"
 
+#include <chrono>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -109,6 +110,22 @@ bool save(const KeyMap& keys) {
     if (!sealed) {
         util::dbglog("keys.save", "seal failed; vault left unchanged");
         return false;
+    }
+    // A vault that is there but won't open (sealed on another machine, or
+    // the key is unavailable right now) loaded as "no keys", so this write
+    // holds only what was typed since and used to replace every saved key
+    // with it. Keep the old file beside the new one; it may open again.
+    if (auto old = persistence::peek_file(vault_path()); old && !old->empty()) {
+        const auto body = crypt::looks_sealed(*old) ? crypt::unseal(*old) : std::nullopt;
+        if (!body || !parse(*body)) {
+            const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::system_clock::now().time_since_epoch()).count();
+            if (!write_private(fs::path{vault_path().string() + ".unreadable-" + std::to_string(ms)},
+                               *old)) {
+                util::dbglog("keys.save", "unreadable vault could not be kept; left unchanged");
+                return false;
+            }
+        }
     }
     if (keystore::available())
         keystore::store("provider-keys", *sealed);

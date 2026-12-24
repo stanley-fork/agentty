@@ -12,6 +12,8 @@
 #include "agtest.hpp"
 
 #include <algorithm>
+#include <cstdint>
+#include <ctime>
 #include <string>
 #include <thread>
 #include <vector>
@@ -178,7 +180,11 @@ TEST_CASE("prewarm walk bails promptly when cancelled") {
         ("xibe_prewarm_cancel_" + std::to_string(
             std::chrono::steady_clock::now().time_since_epoch().count()));
     fs::create_directories(root);
-    for (int i = 0; i < 3000; ++i) {
+    // Enough that walking them costs many times what a cancelled prewarm
+    // does (two git probes and one check): the bound below sits ~5x from
+    // either side.
+    constexpr int kFiles = 6000;
+    for (int i = 0; i < kFiles; ++i) {
         std::ofstream(root / ("f" + std::to_string(i) + ".cpp"))
             << "int f" << i << "(){return " << i << ";}\n";
     }
@@ -188,16 +194,59 @@ TEST_CASE("prewarm walk bails promptly when cancelled") {
     xibe::tools::util::set_workspace_root(::xibe::IoAccess::grant(), root);
 
     // Stop BEFORE kicking the walk: the loop's first check sees it and bails
-    // almost immediately. It must not scan all 3000 files.
+    // almost immediately. It must not scan all the files.
+    //
+    // Measured as the CPU the walk used, on a thread of its own, against the
+    // CPU a bare walk of the same tree costs in this build on this machine.
+    // The prewarm drops whatever thread runs it to SCHED_IDLE (it must lose
+    // every race with real work), so the old wall-clock bound on the
+    // caller's thread measured how busy the machine was: on a loaded box the
+    // idle-class thread waited seconds for a core and the check failed with
+    // nothing scanned. It was also too loose to notice a full scan, which
+    // took ~60 ms against the 1000 it allowed. Its own thread keeps
+    // that priority from sticking to the rest of this process, too.
     std::stop_source stop;
     stop.request_stop();
 
-    const auto t0 = std::chrono::steady_clock::now();
-    xibe::prewarm_workspace_files(stop.get_token());
-    xibe::prewarm_workspace_symbols(agtest::cap(), stop.get_token());
-    const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-        std::chrono::steady_clock::now() - t0).count();
-    CHECK(ms < 1000);   // generous; a full 3000-file scan is far slower
+    std::int64_t work_us = -1, yardstick_us = -1;
+    std::thread walker([&] {
+        const auto cpu_us = [] {
+#if MAYA_OS_POSIX
+            timespec ts{};
+            ::clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
+            return static_cast<std::int64_t>(ts.tv_sec) * 1'000'000 + ts.tv_nsec / 1000;
+#else
+            return static_cast<std::int64_t>(
+                std::chrono::duration_cast<std::chrono::microseconds>(
+                    std::chrono::steady_clock::now().time_since_epoch()).count());
+#endif
+        };
+        auto t0 = cpu_us();
+        maya::thread_root([&](const maya::unlocked& cap) {
+            xibe::prewarm_workspace_files(stop.get_token());
+            xibe::prewarm_workspace_symbols(cap, stop.get_token());
+        });
+        work_us = cpu_us() - t0;
+
+        // The yardstick: visit every entry once, as the file walk does.
+        t0 = cpu_us();
+        std::error_code ec;
+        std::size_t seen = 0;
+        for (const auto& e : fs::recursive_directory_iterator(root, ec)) {
+            (void)fs::relative(e.path(), root, ec);
+            ++seen;
+        }
+        yardstick_us = cpu_us() - t0;
+        CHECK(seen == static_cast<std::size_t>(kFiles));
+    });
+    walker.join();
+    MESSAGE("cancelled prewarm: " << work_us << " us of CPU; one walk of the tree: "
+            << yardstick_us << " us");
+    CHECK(work_us >= 0);
+    // The real prewarm walks the tree twice (files, then symbols): ~2.7x the
+    // yardstick when it is not cancelled. Cancelled, it must cost well under
+    // one walk.
+    CHECK(work_us * 2 < yardstick_us);
 
     // Restore BOTH pieces of global state before deleting the tree.
     //

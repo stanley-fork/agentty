@@ -204,7 +204,33 @@ constexpr auto kPeekSettle = std::chrono::milliseconds{40};
 //
 // Returns the reset_inline Cmd so the caller can batch it with its own
 // commands (delete also kicks a thread-list refresh + a toast).
+// Notices held for the turn in flight (a background command's exit, a
+// subagent's report) belong to the thread that turn ran in. They carry no
+// thread id, so when another thread becomes the open one they were delivered
+// there: a report from thread A turned up in B, and with notify=turn started
+// a model turn in B about it. Park them under the thread being left; they
+// arrive when it is opened again (ThreadLoaded), like a report that finished
+// while its thread was closed.
+static void park_pending_notices(Model& m) {
+    if (m.d.pending_bg_notices.empty() && m.d.pending_agent_reports.empty()) return;
+    auto& parked = m.d.parked_agent_reports[m.d.current.id.value];
+    for (auto& n : m.d.pending_bg_notices)    parked.push_back(std::move(n));
+    for (auto& n : m.d.pending_agent_reports) parked.push_back(std::move(n));
+    m.d.pending_bg_notices.clear();
+    m.d.pending_agent_reports.clear();
+}
+
+// What was parked for the thread that is open now.
+[[nodiscard]] static Cmd deliver_parked_notices(Model& m) {
+    const auto it = m.d.parked_agent_reports.find(m.d.current.id.value);
+    if (it == m.d.parked_agent_reports.end()) return Cmd::none();
+    auto reports = std::move(it->second);
+    m.d.parked_agent_reports.erase(it);
+    return deliver_bg_notices_idle(m, std::move(reports));
+}
+
 [[nodiscard]] Cmd reset_to_fresh_thread(Model& m) {
+    park_pending_notices(m);
     // Leaving the thread leaves any subagent view on top of it.
     m.ui.agent_view.reset();
     // Drop the whole render cache: every (tid,msg) entry belongs to the
@@ -651,6 +677,8 @@ Cmd thread_list_update(Model& m, msg::ThreadListMsg tm) {
             // that wipes the deleted thread's rendered turns off-screen.
             if (was_current) {
                 auto reset = reset_to_fresh_thread(m);
+                // Nothing will ever open the deleted thread to collect them.
+                m.d.parked_agent_reports.erase(target_id.value);
                 return Cmd::batch(std::move(del), cmd::load_threads_async(),
                                   std::move(reset), std::move(toast));
             }
@@ -982,7 +1010,9 @@ Cmd thread_list_update(Model& m, msg::ThreadListMsg tm) {
             const bool wanted = e.thread.id == m.s.loading_thread;
             m.s.loading_thread = {};
             m.s.thread_loading = false;
-            if (!wanted || e.thread.id.value.empty()) return Cmd::none();
+            // The load failed or was not the one asked for: the open thread
+            // stays, and so does anything parked for it while it loaded.
+            if (!wanted || e.thread.id.value.empty()) return deliver_parked_notices(m);
             // Smart-Mode per-thread routing state belongs to the departing
             // thread too — same reset as reset_to_fresh_thread (momentum,
             // cascade bias, outcome-feedback signature). Without it the
@@ -1008,6 +1038,7 @@ Cmd thread_list_update(Model& m, msg::ThreadListMsg tm) {
                 AGT_LOG(Perf, Debug, "thread.load", "stage={} ms={:.2f}",
                         tag, dt);
             };
+            park_pending_notices(m);   // before the open thread changes
             m.d.current = std::move(e.thread);
             m.ui.agent_view.reset();   // a subagent view sat on the old thread
             m.d.saved_fps.clear();
@@ -1115,13 +1146,7 @@ Cmd thread_list_update(Model& m, msg::ThreadListMsg tm) {
             // asked for the content swap (picker select).
             // Background subagent reports that landed while this thread
             // wasn't open (#156) were parked for it: they arrive now.
-            Cmd parked = Cmd::none();
-            if (auto it = m.d.parked_agent_reports.find(m.d.current.id.value);
-                it != m.d.parked_agent_reports.end()) {
-                auto reports = std::move(it->second);
-                m.d.parked_agent_reports.erase(it);
-                parked = deliver_bg_notices_idle(m, std::move(reports));
-            }
+            Cmd parked = deliver_parked_notices(m);
             return Cmd::batch(cmd::swap_content_inline(m.d.ui().scrollback), std::move(parked));
         },
     }, tm);

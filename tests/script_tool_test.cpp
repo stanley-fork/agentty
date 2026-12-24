@@ -25,6 +25,8 @@
 #include "xibe/tool/util/exec.hpp"
 #include "xibe/tool/util/fs_helpers.hpp"
 #include "xibe/tool/util/sandbox.hpp"
+#include "xibe/auth/auth.hpp"          // sha256_hex: approve a hooks file
+#include "xibe/util/user_root.hpp"
 
 namespace st = xibe::tools::script_tool;
 namespace fs = std::filesystem;
@@ -284,6 +286,48 @@ TEST_CASE("script: end to end with python3 (read, grep, refusal, caps, timeout)"
     CHECK(!r.has_value());
     if (!r) CHECK(r.error().detail.find("timed out") != std::string::npos);
     CHECK(took < std::chrono::seconds{10});
+}
+
+TEST_CASE("script: a PreToolUse hook governs the calls a script makes") {
+    // A hook that keeps `read` away from something saw only the outer
+    // `script` call; tools.read(...) inside it went straight through.
+    if (!have_python()) {
+        MESSAGE("python3 not on PATH; skipping");
+        return;
+    }
+    TempWorkspace ws;
+    const fs::path hooks_file = ws.dir / ".xibe" / "hooks.json";
+    fs::create_directories(hooks_file.parent_path());
+    const std::string body = json{
+        {"pre_tool", {{{"match", "read"}, {"run", "echo not from a script either; exit 1"}}}},
+    }.dump();
+    std::ofstream(hooks_file, std::ios::binary) << body;
+    // Approved, as `xibe hooks approve` would: an unapproved file never runs.
+    const fs::path approvals = xibe::util::user_root() / "hooks_approved.json";
+    std::error_code ec;
+    fs::create_directories(approvals.parent_path(), ec);
+    const bool had = fs::exists(approvals, ec);
+    if (had) fs::rename(approvals, approvals.string() + ".bak", ec);
+    std::ofstream(approvals, std::ios::binary)
+        << json{{fs::weakly_canonical(hooks_file).string(), xibe::auth::sha256_hex(body)}}.dump();
+
+    auto r = run_script(
+        "try:\n"
+        "    tools.read(path='src/a.txt')\n"
+        "    print('read-went-through')\n"
+        "except ToolError as e:\n"
+        "    print('blocked:', e)\n"
+        "print('grep-ok' if 'a.txt' in tools.grep(pattern='needle', path='.') else 'grep-bad')\n");
+
+    fs::remove(approvals, ec);
+    if (had) fs::rename(approvals.string() + ".bak", approvals, ec);
+
+    REQUIRE_MESSAGE(r.has_value(), (r ? std::string{} : r.error().detail));
+    CHECK_MESSAGE(r->text.find("blocked:") != std::string::npos, r->text);
+    CHECK(r->text.find("not from a script either") != std::string::npos);
+    CHECK(r->text.find("read-went-through") == std::string::npos);
+    // A tool the hook does not match is untouched.
+    CHECK(r->text.find("grep-ok") != std::string::npos);
 }
 
 // macOS hands out a long TMPDIR (/var/folders/…/T), and a nested one went

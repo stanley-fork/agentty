@@ -54,6 +54,12 @@
 #include "xibe/tool/util/handoff_gate.hpp"   // snapshot_trusted: ONE path table
 #endif
 
+#if MAYA_OS_APPLE
+// Darwin's <unistd.h> doesn't declare environ. wrap_argv_for_exec reads it
+// to find what the sandboxed child must not inherit.
+extern "C" char** environ;
+#endif
+
 namespace xibe::tools::util::sandbox {
 
 namespace fs = std::filesystem;
@@ -2320,16 +2326,24 @@ claybin_backend::SpawnResult spawn_in_sandbox(
 std::expected<std::vector<std::string>, std::string>
 wrap_argv_for_exec(const std::vector<std::string>& argv, std::string_view cwd,
                    const std::vector<std::string>& extra_roots,
-                   std::string_view workspace) {
+                   std::string_view workspace,
+                   const std::vector<std::pair<std::string, std::string>>& request_env) {
     if (argv.empty()) return std::unexpected(std::string{"empty argv"});
     std::string profile;
     std::vector<std::string> proxy_env;
+    // The env scope this command runs under: the posture's when claybin
+    // built one, the sealed config's otherwise.
+    const auto cfg = config_snapshot();
+    int env_scope = static_cast<int>(cfg->env_scope);
+    std::vector<std::string> env_keep = cfg->env_keep;
     if (detected_backend() == Backend::Claybin) {
         const auto posture = command_posture(join_argv(argv), cwd, extra_roots, nullptr, workspace);
         std::string err;
         profile = claybin_backend::compile_profile(posture, err);
         if (profile.empty()) return std::unexpected(std::move(err));
         proxy_env = claybin_backend::proxy_env(posture);
+        env_scope = posture.env_scope;
+        env_keep  = posture.env_keep;
     } else {
         profile = build_profile(workspace_root().string());
         // The fixed profile has no notion of extra roots; append them the
@@ -2339,11 +2353,21 @@ wrap_argv_for_exec(const std::vector<std::string>& argv, std::string_view cwd,
                 profile += "(allow file-write* (subpath \"" + e + "\"))\n";
     }
     std::vector<std::string> out{"/usr/bin/sandbox-exec", "-p", std::move(profile)};
+    // The child is our own fork, so it starts with all of xibe's
+    // environment: the provider keys, the ssh agent's socket, whatever the
+    // env scope was set to keep out. Linux and Windows hand the guest a
+    // filtered block; here the same filter is applied by env(1) inside the
+    // sandbox, which unsets each refused name before the command runs.
+    std::vector<std::string_view> inherited;
+    for (char** e = ::environ; e && *e; ++e) inherited.emplace_back(*e);
+    std::vector<std::string> unset =
+        claybin_backend::env_unset_args(inherited, env_scope, env_keep, request_env);
     // The guest's only route out is the proxy port, so it has to be TOLD the
-    // address: env(1) inside the sandbox, so it applies to exactly this
-    // command and every tool it runs, and nothing in xibe's own env.
-    if (!proxy_env.empty()) {
+    // address: env(1) again, so it applies to exactly this command and every
+    // tool it runs, and nothing in xibe's own env.
+    if (!unset.empty() || !proxy_env.empty()) {
         out.emplace_back("/usr/bin/env");
+        for (auto& a : unset) out.push_back(std::move(a));
         for (auto& kv : proxy_env) out.push_back(std::move(kv));
     }
     out.insert(out.end(), argv.begin(), argv.end());

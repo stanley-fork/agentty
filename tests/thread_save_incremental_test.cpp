@@ -610,6 +610,46 @@ TEST_CASE("two processes: another xibe's messages survive our next save") {
     persistence::delete_thread(::xibe::IoAccess::grant(), agtest::cap(), t.id);
 }
 
+TEST_CASE("two processes: our FIRST save after opening a thread keeps what they added since") {
+    // The writer knows a log's size only once it has written it. A process
+    // that opened a thread and had not saved yet had nothing to compare
+    // against, so its first save rewrote the log from its own copy.
+    Thread t = make_thread("two-proc-first", 4);
+    persistence::delete_thread(::xibe::IoAccess::grant(), agtest::cap(), t.id);
+    save(t);
+    persistence::debug_forget_saved(agtest::cap(), t.id);   // a new process: it wrote nothing
+
+    Thread mine = load(t);                       // A opens the thread
+    other_process_appends(t, 4, 2);              // B adds two after that
+    mine.messages.push_back(make_msg(4));        // A's first message
+    save(mine);
+
+    const Thread got = load(t);
+    CHECK(has_id(got, "other-4"));
+    CHECK(has_id(got, "other-5"));
+    CHECK(has_id(got, "m4"));
+    CHECK(got.messages.size() == 7u);
+    persistence::delete_thread(::xibe::IoAccess::grant(), agtest::cap(), t.id);
+}
+
+TEST_CASE("one process: a rewind as the first change after opening is still a cut") {
+    // The other half: with nobody else writing, a copy that no longer holds
+    // every message on disk is an edit, and must replace the log.
+    Thread t = make_thread("first-save-rewind", 6);
+    persistence::delete_thread(::xibe::IoAccess::grant(), agtest::cap(), t.id);
+    save(t);
+    persistence::debug_forget_saved(agtest::cap(), t.id);
+
+    Thread mine = load(t);
+    mine.messages.resize(3);
+    mine.messages.push_back(make_msg(9));
+    save(mine);
+
+    const Thread got = load(t);
+    check_same(mine, got);
+    persistence::delete_thread(::xibe::IoAccess::grant(), agtest::cap(), t.id);
+}
+
 TEST_CASE("two processes: an edit in our copy can't erase the other's messages") {
     // An edit of an old message is a full rewrite from our copy -- the most
     // dangerous save when another xibe has appended.

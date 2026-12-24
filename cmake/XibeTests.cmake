@@ -573,7 +573,9 @@ xibe_fold_test(subagent_report_test     TIMEOUT 60)
 xibe_fold_test(agent_jobs_test          TIMEOUT 60)
 xibe_fold_test(plugin_disabled_tools_test TIMEOUT 60)
 xibe_fold_test(tool_budget_env_test     TIMEOUT 60)
-xibe_fold_test(frozen_invariant_fuzz)
+# 26 s alone in an unoptimised build; the default 60 s is not enough of it
+# when the rest of the suite runs beside it.
+xibe_fold_test(frozen_invariant_fuzz    TIMEOUT 180)
 xibe_fold_test(scrollback_wire_fuzz     TIMEOUT 120)
 if(MAYA_TARGET_POSIX)
     # Both drive the runtime through openpty — POSIX only (see the .def).
