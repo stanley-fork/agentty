@@ -403,6 +403,12 @@ namespace {
 // which was waiting behind the same call.
 Cmd move_to_background(Model& m) {
     auto& c = m.ui.composer;
+    // Pressed in the Background list: any other key cancels an armed stop,
+    // and the answer is said there.
+    if (auto* p = m.ui.panel.get<ui::panel::Agents>()) {
+        p->confirm_stop = false;
+        p->status_before.clear();
+    }
     // Inside a subagent the key means the one on screen.
     if (m.ui.agent_view) {
         const auto* a = ui::viewed_attached(m);

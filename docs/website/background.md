@@ -49,7 +49,7 @@ So to ask a question while a build runs: type it, [[Enter]], [[Ctrl+B]]. That is
 
 You don't have to remember the key. After a few seconds of waiting, the empty composer offers it: `` `npm test` running 42s · ctrl+b to background it``. It is also **Move to background** in [[Ctrl+K]], and `/background`. In tmux, where [[Ctrl+B]] is the prefix, press it twice.
 
-[[Ctrl+B]] moves everything the conversation is waiting on. To move only one subagent of several, press [[b]] on its row in [[Ctrl+D]], or go inside it and press [[Ctrl+B]] there.
+[[Ctrl+B]] moves everything the conversation is waiting on. To move only one of several, press [[b]] on its row in [[Ctrl+D]], or go inside a subagent and press [[Ctrl+B]] there.
 
 ### Other ways work gets there
 
@@ -57,7 +57,7 @@ You don't have to remember the key. After a few seconds of waiting, the empty co
 |---|---|---|
 | A command | The agent starts it that way (a dev server, a watcher) | `Started in the background as proc-2` |
 | A command | It is still running when its time limit runs out. It isn't killed, it moves | `Not done after 2m · in the background as proc-2` |
-| A command | You press [[Ctrl+B]] | `You moved it to the background as proc-2` |
+| A command | You press [[Ctrl+B]], or [[b]] on its row | `You moved it to the background as proc-2` |
 | A subagent | You ask for something "in the background" | `Started in the background as sa-1b1a8` |
 | A subagent | You press [[Ctrl+B]], or [[b]] on its row | `You moved it to the background as sa-1b1a8` |
 | A subagent | You write to one that has finished, from inside it | It carries on in the background |
@@ -70,9 +70,11 @@ You don't have to remember the key. After a few seconds of waiting, the empty co
 
 The list is grouped by what you can do about each row:
 
-- **The turn is waiting on:** a subagent the agent is waiting for. [[b]] moves it to the background.
-- **Running in the background:** nothing waits for these.
-- **Finished:** how each ended (`✓`, `✗`, the exit code) and the last thing it printed.
+- **The turn is waiting on:** a command or a subagent the agent is waiting for. [[b]] moves it to the background, and the cursor stays on it.
+- **Running in the background:** nothing waits for these. Oldest first, so a new one joins the bottom and the rows you are looking at don't move.
+- **Finished:** how each ended (`✓`, `✗`, the exit code) and the last thing it printed. Newest first.
+
+What a key did, or why it did nothing, is said in the list itself.
 
 Under the list, the selected row shows what it is doing right now and what happens when it ends.
 
@@ -80,7 +82,8 @@ Under the list, the selected row shows what it is doing right now and what happe
 |---|---|
 | [[↑]] / [[↓]] | Select a row |
 | [[Enter]] | A command: open all of its output. A subagent: go inside it |
-| [[b]] | Move the selected subagent to the background |
+| [[b]] | Move the selected command or subagent to the background |
+| [[Ctrl+B]] | Move everything the turn is waiting on, as it does outside the list |
 | [[x]] twice | Stop the selected one. The agent is told you stopped it |
 | [[Esc]] | Close |
 
@@ -122,7 +125,8 @@ Ask for something "in the background" and the agent starts a subagent that works
 - Up to **4 background subagents** at once. A fifth is refused, with the names of the running ones. A subagent can't start background subagents of its own.
 - Up to **32 commands** at once. The last 16 finished ones stay in the list.
 - Work that moved to the background can't be moved back. The agent can still wait on a command.
-- A command the agent started with `on_timeout:"kill"` is meant to stop at its time limit and can't be moved. [[Ctrl+B]] says so.
+- A command the agent started with `on_timeout:"kill"` is meant to stop at its time limit and can't be moved. [[Ctrl+B]] says so, and so does its row in the list.
+- A command the turn is still waiting on is part of the turn: it stops when you stop the turn, not with [[x]].
 - **Commands end when xibe does.** Quitting with one running names it and asks first.
 - [[Esc]] cancels the turn, not the background work. A subagent the turn was waiting on is stopped.
 - In `xibe run` and over ACP there is no thread to report to, so a background subagent runs to the end like an ordinary one. Background commands work there: their result goes in with the next tool result.

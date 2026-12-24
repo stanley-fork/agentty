@@ -25,6 +25,21 @@ namespace xibe::app::detail {
 
 using namespace xibe::msg;
 
+namespace {
+
+// Put the cursor where it is drawn (backgroundable.hpp): on its row while
+// that is listed, else on the job a moved command became, else on top.
+// `acting`: a key that gets an answer, which is news even if it reads the
+// same as the last one.
+pn::Agents* settled_panel(Model& m, const std::vector<pa::Held>& held, bool acting = false) {
+    auto* p = m.ui.panel.get<pn::Agents>();
+    if (p) p->selected = ui::background_selection(m, p->selected, held);
+    if (p && acting) p->status_before.clear();
+    return p;
+}
+
+}  // namespace
+
 Cmd agent_view_send(Model& m) {
     auto& v = m.ui.agent_view;
     if (!v) return Cmd::none();
@@ -54,7 +69,8 @@ Cmd agents_update(Model& m, msg::AgentsMsg am) {
     return std::visit(maya::overload{
         [&](OpenAgents) -> Cmd {
             pn::Agents pane{};
-            pane.selected = pa::default_selection(m.d.agents, m.d.jobs);
+            pane.selected = pa::default_selection(m.d.agents, m.d.jobs, ui::held_commands(m));
+            pane.status_before = m.s.status;
             m.ui.panel.descend(std::move(pane));
             return Cmd::none();
         },
@@ -63,9 +79,10 @@ Cmd agents_update(Model& m, msg::AgentsMsg am) {
             return Cmd::none();
         },
         [&](AgentsMove e) -> Cmd {
-            auto* p = m.ui.panel.get<pn::Agents>();
+            const auto held = ui::held_commands(m);
+            auto* p = settled_panel(m, held);
             if (!p) return Cmd::none();
-            const auto rows = pa::row_ids(m.d.agents, m.d.jobs);
+            const auto rows = pa::row_ids(m.d.agents, m.d.jobs, held);
             if (rows.empty()) return Cmd::none();
             int at = 0;
             for (std::size_t i = 0; i < rows.size(); ++i)
@@ -75,14 +92,17 @@ Cmd agents_update(Model& m, msg::AgentsMsg am) {
             const auto& to = rows[static_cast<std::size_t>(at)];
             p->selected     = to;
             p->confirm_stop = false;
+            p->status_before = m.s.status;   // what was said was about the row you left
             return Cmd::none();
         },
         [&](AgentsSend) -> Cmd {
             // Enter: go inside the selected agent.
-            auto* p = m.ui.panel.get<pn::Agents>();
+            const auto held = ui::held_commands(m);
+            auto* p = settled_panel(m, held, /*acting=*/true);
             // A command has no inside: Enter opens the whole of its output in
             // the viewer (^O), live while it runs. Esc comes back here.
-            if (p && pa::find_job(m.d.jobs, p->selected)) {
+            const bool is_job = p && pa::find_job(m.d.jobs, p->selected);
+            if (is_job || (p && pa::find_held(held, p->selected))) {
                 p->confirm_stop = false;
                 const std::string id = p->selected;
                 auto entries = collect_viewer_entries(m);   // seeded from this panel's lines
@@ -93,7 +113,7 @@ Cmd agents_update(Model& m, msg::AgentsMsg am) {
                 tool_output::Open open{std::move(entries), at, true};
                 open.direct = true;
                 // Until the whole log is read, a few ms from now.
-                open.job_text[id] = open.entries[static_cast<std::size_t>(at)].output;
+                if (is_job) open.job_text[id] = open.entries[static_cast<std::size_t>(at)].output;
                 m.ui.panel.descend(pn::ToolOutput{std::move(open)});
                 m.ui.tool_viewer_scroll.y = 0;
                 m.ui.tool_viewer_tail = true;
@@ -103,10 +123,17 @@ Cmd agents_update(Model& m, msg::AgentsMsg am) {
             return agents_update(m, msg::AgentsMsg{OpenAgentView{p->selected}});
         },
         [&](AgentsStop) -> Cmd {
-            auto* p = m.ui.panel.get<pn::Agents>();
+            const auto held = ui::held_commands(m);
+            auto* p = settled_panel(m, held, /*acting=*/true);
             if (!p) return Cmd::none();
+            // Part of the turn, not background work: it stops with the turn.
+            if (pa::find_held(held, p->selected))
+                return set_status_toast(m, "it stops with the turn \xc2\xb7 Esc twice from here "
+                                           "\xc2\xb7 or b to move it to the background",
+                                        std::chrono::seconds{5});
             if (const auto* j = pa::find_job(m.d.jobs, p->selected)) {
-                if (!j->running) return Cmd::none();
+                if (!j->running)
+                    return set_status_toast(m, "`" + pa::short_name(*j, 36) + "` has already ended");
                 if (!p->confirm_stop) {
                     p->confirm_stop = true;
                     return Cmd::none();
@@ -115,7 +142,9 @@ Cmd agents_update(Model& m, msg::AgentsMsg am) {
                 return cmd::job_stop(j->id);
             }
             const auto* a = pa::find(m.d.agents, p->selected);
-            if (!a || a->state != pa::State::Running) return Cmd::none();
+            if (!a) return Cmd::none();
+            if (a->state != pa::State::Running)
+                return set_status_toast(m, a->agent_type + " has already finished");
             // Two presses: a stop throws away the rest of the run's work.
             if (!p->confirm_stop) {
                 p->confirm_stop = true;
@@ -125,10 +154,28 @@ Cmd agents_update(Model& m, msg::AgentsMsg am) {
             return cmd::agent_stop(a->id);
         },
         [&](AgentsBackground) -> Cmd {
-            auto* p = m.ui.panel.get<pn::Agents>();
+            const auto held = ui::held_commands(m);
+            auto* p = settled_panel(m, held, /*acting=*/true);
             if (!p) return Cmd::none();
             p->confirm_stop = false;
             // Every row answers, so the key never looks dead.
+            if (const auto* h = pa::find_held(held, p->selected)) {
+                const std::string name = "`" + pa::short_name(*h, 36) + "`";
+                if (std::ranges::find(m.d.detaching, h->id) != m.d.detaching.end())
+                    return set_status_toast(m, name + " is already moving to the background");
+                if (!h->movable)
+                    return set_status_toast(m, name + " can't move \xc2\xb7 it was started to stop "
+                                                      "at its time limit");
+                // The one thing holding the turn: exactly Ctrl+B, with the
+                // messages queued behind it going in.
+                if (const auto all = ui::backgroundable(m); all.size() == 1 && all.front().call->id.value == h->id)
+                    return composer_update(m, msg::ComposerMsg{MoveToBackground{}});
+                m.d.detaching.push_back(h->id);
+                return Cmd::batch(cmd::detach_calls({h->id}),
+                                  set_status_toast(m, ui::moved_toast(1, "", name), std::chrono::seconds{5}));
+            }
+            if (p->selected.empty())
+                return set_status_toast(m, "nothing is running that can move to the background");
             if (const auto* j = pa::find_job(m.d.jobs, p->selected))
                 return set_status_toast(m, "`" + pa::short_name(*j, 36) + "` "
                     + (j->running ? "is already in the background" : "has finished \xc2\xb7 nothing to move"));
@@ -145,9 +192,7 @@ Cmd agents_update(Model& m, msg::AgentsMsg am) {
         [&](AgentsChanged& e) -> Cmd {
             m.d.agents = std::move(e.agents);
             ++m.d.agents_rev;
-            if (auto* p = m.ui.panel.get<pn::Agents>())
-                if (!pa::find(m.d.agents, p->selected) && !pa::find_job(m.d.jobs, p->selected))
-                    p->selected = pa::default_selection(m.d.agents, m.d.jobs);
+            (void)settled_panel(m, ui::held_commands(m));
             if (auto& v = m.ui.agent_view) {
                 // Not in the list any more (a long-finished run dropped to
                 // make room): it isn't working, whatever it showed last.
@@ -159,9 +204,7 @@ Cmd agents_update(Model& m, msg::AgentsMsg am) {
         [&](JobsChanged& e) -> Cmd {
             m.d.jobs = std::move(e.jobs);
             ++m.d.agents_rev;
-            if (auto* p = m.ui.panel.get<pn::Agents>()) {
-                if (!pa::find(m.d.agents, p->selected) && !pa::find_job(m.d.jobs, p->selected))
-                    p->selected = pa::default_selection(m.d.agents, m.d.jobs);
+            if (auto* p = settled_panel(m, ui::held_commands(m))) {
                 // It ended between the two presses: nothing left to confirm.
                 if (const auto* j = pa::find_job(m.d.jobs, p->selected); j && !j->running)
                     p->confirm_stop = false;
@@ -252,8 +295,9 @@ Cmd agents_update(Model& m, msg::AgentsMsg am) {
                 // The window closes; the transcript under it never moved.
             }
             pn::Agents pane{};
-            pane.selected = pa::find(m.d.agents, left) ? left
-                                                       : pa::default_selection(m.d.agents, m.d.jobs);
+            pane.selected = pa::find(m.d.agents, left)
+                ? left : pa::default_selection(m.d.agents, m.d.jobs, ui::held_commands(m));
+            pane.status_before = m.s.status;
             m.ui.panel.descend(std::move(pane));
             return Cmd::none();
         },

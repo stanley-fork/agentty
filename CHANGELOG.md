@@ -132,6 +132,28 @@ All notable changes to xibe (called agentty up to 0.9.77). Versions follow [SemV
   gone, or, for a subagent's own subagent, into its parent's conversation,
   which you had never opened. Opening one agent from inside another is
   undone a step at a time.
+- **Ctrl+D shows the command the turn is waiting on.** With the agent
+  waiting on `npm test`, the Background list said "Nothing is running in
+  the background" and gave no way to act on it. The command is now the top
+  row, under "The turn is waiting on", with its newest output; `b` moves it
+  to the background and the cursor stays on it as it becomes `proc-2`,
+  Enter opens all of its output. One started to stop at its time limit is
+  listed too and says why it can't move.
+- **The Background list answers where you are looking.** What a key did,
+  or why it did nothing ("explorer is already in the background"), was
+  written to the status row, which the list covers. It is now a line in
+  the list. Ctrl+B there is the same key as everywhere: it moves
+  everything the turn waits on and lets queued messages in.
+- **One order for agents and commands.** Running work is oldest first
+  whatever it is, so a new one joins the bottom and no row you are looking
+  at moves; finished work is newest first. Agents used to sit above
+  commands in each group, so a new subagent pushed the commands down.
+- **Quitting with background work running puts the key first.** It now
+  reads "^C again to quit and stop `npm run dev`": a long command's name
+  used to push "^C again" off the end of the row.
+- A subagent you stopped from the list reports as "Stopped before it
+  finished", matching its "Agent stopped" card, not "Cancelled". The
+  list's empty-state text wraps under its own first letter.
 
 ### Fixed
 - **Esc stops what the turn is running.** Pressing Esc while a tool ran

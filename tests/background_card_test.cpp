@@ -159,6 +159,25 @@ TEST_CASE("bg card: a finished command looks like a command's card") {
     CHECK(has(v, "vite  \xc2\xb7  exit 1"));
 }
 
+TEST_CASE("bg card: an agent you stopped says stopped, with its last steps right under") {
+    const std::string text =
+        "[background] subagent sa-1 (explorer: Map it) was stopped after 6s.\n\n"
+        "Subagent report (explorer, 2 turns):\noutcome: partial (cancelled)\nsession_id: sa-1\n"
+        "model: bench-1\n\n[subagent failed: subagent cancelled: cancelled]\n\nLast steps:\n\n"
+        "  \xe2\x9c\x93 grep  reload\n  \xe2\x9c\x93 grep  login";
+    const auto f = draw({user(text)}, 100);
+    INFO(f);
+    CHECK(has(f, "Agent stopped"));
+    // The strip and the body use one word for it.
+    REQUIRE(has(f, "Stopped before it finished."));
+    CHECK_FALSE(has(f, "Cancelled"));
+    // Fewer than three steps: no empty row between the sentence and them.
+    const auto eol  = f.find('\n', f.find("Stopped before it finished."));
+    const auto next = f.substr(eol + 1, f.find('\n', eol + 1) - eol - 1);
+    CHECK_MESSAGE(has(next, "grep"), next);
+    check_no_model_text(f);
+}
+
 TEST_CASE("bg card: several at once each say what they are, in every shape and width") {
     const std::string text = bg::format_notice("proc-1", "npm test", 0, 3000, "12 passed\n") + "\n\n"
                            + bg::format_notice("proc-2", "make lint", 2, 65000, "bad.cpp:3: error: x\n") + "\n\n"

@@ -279,7 +279,10 @@ bool task_body(const ToolUse& tc, maya::ToolBodyPreview::Config& out) {
             || raw.find("rate limit") != std::string_view::npos || raw.find("429") != std::string_view::npos)
             hint = "The provider was overloaded and retries ran out. Ask again in a moment.";
         else if (raw.find("cancelled") != std::string_view::npos)
-            hint = "Cancelled before it finished.";
+            // Stopped from the Background list or by the agent: the card's
+            // strip says "Agent stopped", and so does this.
+            hint = tc.args.is_object() && tc.args.value("stopped", false)
+                 ? "Stopped before it finished." : "Cancelled before it finished.";
         else if (raw.find("same tool call failed") != std::string_view::npos)
             hint = "Stopped: it kept repeating a failing call. Give it a narrower task.";
         else if (raw.find("context window full") != std::string_view::npos)
@@ -300,6 +303,8 @@ bool task_body(const ToolUse& tc, maya::ToolBodyPreview::Config& out) {
                 }
                 steps = std::string{s.substr(cut == 0 ? 0 : cut + 1)};
                 while (!steps.empty() && steps.back() == '\n') steps.pop_back();
+                // Fewer than three steps: the cut lands on the blank line above them.
+                steps.erase(0, steps.find_first_not_of('\n'));
             }
             out.kind = Kind::CodeBlock;
             out.text = hint + (steps.empty() ? "" : "\n" + steps);

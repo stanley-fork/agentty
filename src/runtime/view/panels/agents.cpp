@@ -28,6 +28,7 @@
 #include "panels_prologue.hpp"
 
 #include "xibe/domain/ui_live.hpp"
+#include "xibe/runtime/backgroundable.hpp"
 #include "xibe/runtime/panel/agents.hpp"
 #include "xibe/runtime/view/agent_report.hpp"
 #include "xibe/runtime/view/look.hpp"
@@ -363,6 +364,43 @@ void job_detail(std::vector<Element>& out, const Model& m, const pa::Job& j,
             : "The conversation carries on. Its result is posted when it ends."});
 }
 
+// ── Commands the turn is waiting on ────────────────────────────────────
+
+// The same row as a background command's: "$", the name, what it last printed.
+Panel::Item held_row(const pa::Held& h, std::chrono::steady_clock::time_point now) {
+    Panel::Item row;
+    row.badge = spinner();
+    row.badge_style = fg_bold(warn);
+    const auto add = [&](const std::string& s, maya::Style st) {
+        const std::size_t from = row.leading.size();
+        row.leading += s;
+        row.spans.push_back({from, row.leading.size(), st});
+    };
+    add("$ ", fg_dim(muted));
+    add(pa::short_name(h, static_cast<std::size_t>(std::clamp(panel_terminal_cols() / 2 - 10, 22, 70))),
+        fg_of(fg));
+    if (const auto last = tools::bg_jobs::last_lines(h.output, 1); !last.empty())
+        add("   " + one_line(last.back()), fg_dim(muted));
+    row.leading_style = fg_dim(muted);
+    row.trailing = elapsed(now - h.since);
+    row.trailing_style = fg_dim(muted);
+    return row;
+}
+
+void held_detail(std::vector<Element>& out, const pa::Held& h) {
+    const std::string name = tools::bg_jobs::job_name(h.command);
+    const std::string full = one_line(h.command);
+    out.push_back(pane::Lede{name});
+    if (full != name) out.push_back(pane::Note{"$ " + full});
+    out.push_back(pane::Note{h.movable
+        ? "The turn is waiting on it. b moves it to the background."
+        : "The turn is waiting on it. It was started to stop at its time limit, so it can't move.",
+        /*warn=*/true});
+    const auto lines = tools::bg_jobs::last_lines(h.output, 5);
+    for (const auto& l : lines) out.push_back(pane::ChildOutput{.text = l});
+    if (lines.empty()) out.push_back(pane::Note{"No output yet."});
+}
+
 std::string_view section_title(pa::Section s) {
     switch (s) {
         case pa::Section::Waiting:  return "The turn is waiting on";
@@ -378,17 +416,23 @@ Element agents_panel(const Model& m) {
     const auto* p = m.ui.panel.get<pn::Agents>();
     if (!p) return maya::Panel::empty();
     const auto now  = maya::anim_now();
-    const auto rows = pa::layout(m.d.agents, m.d.jobs);
+    const auto held = held_commands(m);
+    const auto rows = pa::layout(m.d.agents, m.d.jobs, held);
     const std::size_t running = pa::running(m.d.agents, /*background_only=*/false);
-    const Info* sel = pa::find(m.d.agents, p->selected);
+    // The cursor's row; the top one while what it was on is leaving the list.
+    std::string at = background_selection(m, p->selected, held);
+    if (!pa::find(m.d.agents, at) && !pa::find_job(m.d.jobs, at) && !pa::find_held(held, at))
+        at = pa::default_selection(m.d.agents, m.d.jobs, held);
+    const Info* sel = pa::find(m.d.agents, at);
     const std::size_t running_jobs = pa::running_jobs(m.d.jobs);
-    const pa::Job* job = sel ? nullptr : pa::find_job(m.d.jobs, p->selected);
+    const pa::Job* job = sel ? nullptr : pa::find_job(m.d.jobs, at);
+    const pa::Held* hold = sel || job ? nullptr : pa::find_held(held, at);
 
     Panel::Config cfg;
     cfg.header_rule = false;
     // One name for the one place, whatever is in it.
     cfg.title = " Background ";
-    if (const auto n = running + running_jobs; n > 0)
+    if (const auto n = running + running_jobs + held.size(); n > 0)
         cfg.title += "\xc2\xb7 " + std::to_string(n) + " running ";
     cfg.accent    = role_background;
     cfg.min_width = kPanelWide;
@@ -397,8 +441,8 @@ Element agents_panel(const Model& m) {
     if (rows.empty()) {
         cfg.prebuilt.push_back(pane::Empty{
             "Nothing is running in the background.",
-            "Commands and subagents that keep going while you and the agent carry on show up here. "
-            "Ask for work \"in the background\", or press ctrl+b while one holds up the turn."});
+            "Work that keeps going while you and the agent carry on shows up here. Ask for it "
+            "\"in the background\", or press ctrl+b while the agent waits on a command or a subagent."});
         cfg.viewport_h = 2;
     } else {
         std::size_t type_w = 0;
@@ -418,9 +462,11 @@ Element agents_panel(const Model& m) {
                     r.section == pa::Section::Waiting ? warn
                     : r.section == pa::Section::Running ? role_background : muted}));
             prev = &r;
-            if ((r.agent && sel == r.agent) || (r.job && job == r.job))
+            if ((r.agent && sel == r.agent) || (r.job && job == r.job) || (r.held && hold == r.held))
                 cfg.selected = static_cast<int>(cfg.items.size());
-            if (r.agent) {
+            if (r.held) {
+                cfg.items.push_back(held_row(*r.held, now));
+            } else if (r.agent) {
                 auto row = agent_row(*r.agent, now, type_w, r.depth);
                 // The one you are inside right now.
                 row.active = m.ui.agent_view && m.ui.agent_view->id == r.agent->id;
@@ -432,9 +478,12 @@ Element agents_panel(const Model& m) {
         cfg.viewport_h = std::min(static_cast<int>(cfg.items.size()), 10);
     }
     // The spinners and the elapsed clocks move on their own.
-    if (running + running_jobs > 0) maya::anim::keep_animating_after(100);
+    if (running + running_jobs + held.size() > 0) maya::anim::keep_animating_after(100);
 
-    if (sel) {
+    if (hold) {
+        cfg.footer.push_back(pane::Rule{});
+        held_detail(cfg.footer, *hold);
+    } else if (sel) {
         cfg.footer.push_back(pane::Rule{});
         agent_detail(cfg.footer, *sel, now);
     } else if (job) {
@@ -444,16 +493,27 @@ Element agents_panel(const Model& m) {
     }
 
     const bool live = (sel && sel->state == State::Running) || (job && job->running);
-    if (p->confirm_stop && (sel || job))
+    if (p->confirm_stop && (sel || job)) {
         cfg.note = "x again to stop " + (sel ? sel->agent_type : pa::short_name(*job, 36))
                  + " \xc2\xb7 any other key cancels";
+    } else if (!m.s.status.empty() && m.s.status != "ready" && m.s.status != p->status_before
+               && m.s.status_active(now)) {
+        // The list covers the status row, so what a key answered, and what
+        // ended meanwhile, is said here. Without the way to the place you
+        // are already in.
+        std::string said = m.s.status;
+        for (std::string_view here : {" \xc2\xb7 ^D to watch", " \xc2\xb7 ^D to go inside", " \xc2\xb7 ^D"})
+            if (const auto i = said.find(here); i != std::string::npos) said.erase(i, here.size());
+        cfg.note = std::move(said);
+    }
 
     cfg.footer.push_back(pane::Gap{});
     std::vector<Hint> keys;
     if (sel) keys.push_back({"Enter", "go inside", 5, role_brand_alt});
-    if (job) keys.push_back({"Enter", "all output", 5, role_brand_alt});
+    if (job || hold) keys.push_back({"Enter", "all output", 5, role_brand_alt});
     if (rows.size() > 1) keys.push_back({mark::updown, "select", 4});
-    if (live && sel && !sel->background) keys.push_back({"b", "background", 4, info});
+    if ((live && sel && !sel->background) || (hold && hold->movable))
+        keys.push_back({"b", "background", 4, info});
     if (live) keys.push_back({"x", p->confirm_stop ? "confirm stop" : "stop", 3, danger});
     keys.push_back({"Esc", "close", 4});
     cfg.footer.push_back(key_hints(std::move(keys)));

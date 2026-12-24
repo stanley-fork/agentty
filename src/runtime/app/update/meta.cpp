@@ -1048,18 +1048,18 @@ Cmd meta_update(Model& m, msg::MetaMsg mm) {
             if (n + c > 0 && m.now >= m.d.quit_armed_until) {
                 m.d.quit_armed_until = m.now + std::chrono::seconds{4};
                 std::string what;
-                if (n > 0) what = n == 1 ? "A subagent" : std::to_string(n) + " subagents";
+                if (n > 0) what = n == 1 ? "a subagent" : std::to_string(n) + " subagents";
                 if (c > 0) {
                     if (n > 0) what += " and ";
-                    // One command is named: "npm run dev is still running".
-                    what += c == 1 ? ui::panel::agents::short_name(
-                                         *ui::panel::agents::ordered_jobs(m.d.jobs).front(), 32)
+                    // One command is named: "… and stop `npm run dev`".
+                    what += c == 1 ? "`" + ui::panel::agents::short_name(
+                                         *ui::panel::agents::ordered_jobs(m.d.jobs).front(), 32) + "`"
                                    : std::to_string(c) + " commands";
                 }
+                // The key first: the bar cuts from the right, and a long
+                // command's name used to push "^C again" off the row.
                 return set_status_toast(m,
-                    what + (n + c == 1 ? " is" : " are")
-                        + " still running \xc2\xb7 ^C again to quit and stop "
-                        + (n + c == 1 ? "it" : "them"),
+                    "^C again to quit and stop " + what + " \xc2\xb7 still running in the background",
                     std::chrono::seconds{4});
             }
             // Trip the active turn's cancel token FIRST. If a stream (or a tool)

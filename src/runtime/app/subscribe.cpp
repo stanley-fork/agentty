@@ -784,7 +784,9 @@ std::optional<Msg> on_agents_panel(const KeyEvent& ev) {
         const auto v = nav::char_view(e);
         if (!v || !v->ctrl) return std::nullopt;   // chords only
         switch (v->c) {
-            case U'b': return Msg{AgentsBackground{}};
+            // The same key as everywhere: everything the turn waits on.
+            // b is the one row.
+            case U'b': return Msg{MoveToBackground{}};
             case U'x': return Msg{AgentsStop{}};
             default:   return std::nullopt;
         }

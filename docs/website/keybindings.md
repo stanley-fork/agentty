@@ -142,7 +142,7 @@ When the agent is waiting on a long shell command (a build, a test suite) or a s
 - **Messages you already sent go in right away.** Anything you queued with [[Enter]] was waiting behind the same work, so the agent reads it next.
 - **The box is left alone.** A half-typed message stays where it is, with its cursor. To ask something while a build runs: type it, [[Enter]] (it queues), [[Ctrl+B]] (it goes in). Either order works; after [[Ctrl+B]], [[Enter]] sends as usual.
 
-It moves everything the turn is waiting on, because the turn is only free once nothing holds it. To move one subagent of several, press [[b]] on its row in [[Ctrl+D]], or go inside it and press [[Ctrl+B]] there: inside a subagent the key means the one on screen, and the footer offers it (`ctrl+b background · esc back`) whenever something is waiting on that agent.
+It moves everything the turn is waiting on, because the turn is only free once nothing holds it. To move one of several, press [[b]] on its row in [[Ctrl+D]], or go inside a subagent and press [[Ctrl+B]] there: inside a subagent the key means the one on screen, and the footer offers it (`ctrl+b background · esc back`) whenever something is waiting on that agent.
 
 You don't need to remember the key. After a few seconds of waiting, the empty composer names what's running and for how long (`` `npm test` running 42s · ctrl+b to background it``), and while you type the footer reads `↵ queues · then ctrl+b sends it now`. It's also in the command palette ([[Ctrl+K]]) as **Move to background**, or type `/background`. A toast confirms the move and says what happens next (`↗ moved to the background · your queued message goes in now · npm test`). When nothing is running, [[Ctrl+B]] just says so. When something is running that it can't move, it says why: a command started with `on_timeout:"kill"` runs in the foreground on purpose, and a subagent that is already in the background or has finished has nothing left to move.
 
@@ -215,7 +215,7 @@ The thinking reader ([[Ctrl+U]]) uses the same keys; [[Ctrl+U]] closes it.
 |---|---|
 | [[↑]] / [[↓]] | Select an agent or a background command |
 | [[Enter]] | Go inside an agent: its conversation in a window over the transcript, the composer talks to it. On a command: all of its output, live, in the [output viewer](#tool-output-viewer-ctrlo) |
-| [[b]] | Move the selected agent to the background, so the turn waiting on it carries on |
+| [[b]] | Move the selected agent or command to the background, so the turn waiting on it carries on. [[Ctrl+B]] moves everything the turn waits on |
 | [[x]] | Stop the selected agent or command (press twice). An agent's report still arrives |
 | [[Esc]] or [[Ctrl+D]] | Close |
 

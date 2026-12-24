@@ -474,7 +474,7 @@ static_assert(visual::parts_cover_all<SkillsSettings>);
 inline auto visual_parts(const Agents& p) {
     return std::make_tuple(visual::ref(static_cast<const WithFrom&>(p)),
                            visual::ref(p.selected), p.confirm_stop,
-                           visual::ref(p.logs));
+                           visual::ref(p.logs), visual::ref(p.status_before));
 }
 static_assert(visual::parts_cover_all<Agents>);
 

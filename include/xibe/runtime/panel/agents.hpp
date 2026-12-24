@@ -5,6 +5,7 @@
 // agent is "the next one down".
 
 #include <algorithm>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -147,46 +148,90 @@ using Job = tools::bg_jobs::Job;
     return out;
 }
 
+// A command the turn is waiting on: a shell call still running in the
+// conversation. Not background work yet, but the list is where you look to
+// see what holds the turn up, and b moves it.
+struct Held {
+    std::string id;        // the tool call's
+    std::string command;
+    std::chrono::steady_clock::time_point since{};
+    bool        movable = true;   // false: started to stop at its time limit
+    std::string output;           // what it has printed so far
+};
+
+[[nodiscard]] inline const Held* find_held(const std::vector<Held>& all, std::string_view id) {
+    for (const auto& h : all)
+        if (h.id == id) return &h;
+    return nullptr;
+}
+
+[[nodiscard]] inline std::string short_name(const Held& h, std::size_t cols) {
+    Job j;
+    j.command = h.command;
+    return short_name(j, cols);
+}
+
 // The panel's rows, top to bottom, grouped by what you can do about them:
 // what the turn is waiting on (b frees the turn), what runs in the background,
-// what has ended. Agents and commands share a group; an agent's own
-// subagents stay under it, whatever their state.
+// what has ended. Agents and commands share a group, in one order: running
+// work oldest first, so a new one joins the bottom and no row you are looking
+// at moves; ended work newest first. An agent's own subagents stay under it,
+// whatever their state.
 enum class Section : std::uint8_t { Waiting, Running, Finished };
 
 struct Row {
     Section     section = Section::Finished;
-    const Info* agent   = nullptr;   // one of the two is set
+    const Info* agent   = nullptr;   // one of the three is set
     const Job*  job     = nullptr;
     int         depth   = 0;
+    const Held* held    = nullptr;
+
+    [[nodiscard]] const std::string& id() const {
+        return agent ? agent->id : job ? job->id : held->id;
+    }
 };
 
 [[nodiscard]] inline std::vector<Row> layout(const std::vector<Info>& agents,
-                                             const std::vector<Job>& jobs) {
+                                             const std::vector<Job>& jobs,
+                                             const std::vector<Held>& held = {}) {
+    using Clock = std::chrono::steady_clock::time_point;
+    struct Group { Clock at; std::vector<Row> rows; };
     std::vector<Row> out;
-    out.reserve(agents.size() + jobs.size());
+    out.reserve(agents.size() + jobs.size() + held.size());
     const auto tree = ordered(agents);
-    const auto cmds = ordered_jobs(jobs);
     for (const Section s : {Section::Waiting, Section::Running, Section::Finished}) {
+        std::vector<Group> groups;
         Section under = Section::Finished;
         for (const auto* a : tree) {
             const bool root = a->parent.empty() || !find(agents, a->parent);
-            if (root)
+            if (root) {
                 under = a->state != State::Running ? Section::Finished
                       : a->background              ? Section::Running : Section::Waiting;
-            if (under == s) out.push_back({s, a, nullptr, root ? 0 : depth(agents, *a)});
+                if (under == s) groups.push_back({s == Section::Finished ? a->ended : a->started, {}});
+            }
+            if (under == s) groups.back().rows.push_back({s, a, nullptr, root ? 0 : depth(agents, *a)});
         }
-        for (const auto* j : cmds)
-            if (s == (j->running ? Section::Running : Section::Finished))
-                out.push_back({s, nullptr, j, 0});
+        for (const auto& j : jobs)
+            if (s == (j.running ? Section::Running : Section::Finished))
+                groups.push_back({j.running ? j.started : j.ended, {{s, nullptr, &j, 0}}});
+        if (s == Section::Waiting)
+            for (const auto& h : held)
+                groups.push_back({h.since, {{s, nullptr, nullptr, 0, &h}}});
+        std::stable_sort(groups.begin(), groups.end(), [&](const Group& a, const Group& b) {
+            return s == Section::Finished ? a.at > b.at : a.at < b.at;
+        });
+        for (auto& g : groups)
+            for (auto& r : g.rows) out.push_back(r);
     }
     return out;
 }
 
 // Every row's id, top to bottom: what the cursor walks.
 [[nodiscard]] inline std::vector<std::string> row_ids(const std::vector<Info>& agents,
-                                                      const std::vector<Job>& jobs) {
+                                                      const std::vector<Job>& jobs,
+                                                      const std::vector<Held>& held = {}) {
     std::vector<std::string> out;
-    for (const auto& r : layout(agents, jobs)) out.push_back(r.agent ? r.agent->id : r.job->id);
+    for (const auto& r : layout(agents, jobs, held)) out.push_back(r.id());
     return out;
 }
 
@@ -194,8 +239,9 @@ struct Row {
 // top row, which is the most pressing one (what holds the turn up, else what
 // is running, else what ended last).
 [[nodiscard]] inline std::string default_selection(const std::vector<Info>& agents,
-                                                   const std::vector<Job>& jobs) {
-    const auto ids = row_ids(agents, jobs);
+                                                   const std::vector<Job>& jobs,
+                                                   const std::vector<Held>& held = {}) {
+    const auto ids = row_ids(agents, jobs, held);
     return ids.empty() ? std::string{} : ids.front();
 }
 

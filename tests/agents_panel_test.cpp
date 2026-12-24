@@ -260,6 +260,8 @@ TEST_CASE("agents panel: b moves what the turn waits on, and answers on every ro
     Model m2 = app::update(std::move(m1), Msg{AgentsMove{+1}}).first;
     m2 = app::update(std::move(m2), Msg{AgentsBackground{}}).first;
     CHECK(has(m2.s.status, "explorer is already in the background"));
+    // The list covers the status row, so the answer is said in the list.
+    CHECK(has(frame(m2), "explorer is already in the background"));
     Model m3 = app::update(std::move(m2), Msg{AgentsMove{+9}}).first;
     m3 = app::update(std::move(m3), Msg{AgentsBackground{}}).first;
     CHECK(has(m3.s.status, "reviewer has finished"));
@@ -835,13 +837,20 @@ TEST_CASE("background panel: commands sit under the agents, with their output") 
     CHECK_FALSE(has(f, "x stop"));
 
     // With agents too, one cursor walks both: running work of either kind
-    // comes before anything that has ended.
-    m = step(std::move(m), Msg{AgentsChanged{sample()}});
-    CHECK((pa_ids(m) == std::vector<std::string>{"sa-2c2b9", "sa-1b1a8", "proc-2", "sa-3d3ca", "proc-1"}));
+    // comes before anything that has ended, and what ended last is first there.
+    auto agents = sample();
+    agents[0].started = maya::anim_now() - 133s;   // the jobs' clock (sample_jobs)
+    agents[2].ended   = maya::anim_now() - 180s;
+    m = step(std::move(m), Msg{AgentsChanged{std::move(agents)}});
+    CHECK((pa_ids(m) == std::vector<std::string>{"sa-2c2b9", "sa-1b1a8", "proc-2", "proc-1", "sa-3d3ca"}));
     m = step(std::move(m), Msg{AgentsMove{-1000}});
     CHECK(m.ui.panel.get<pn::Agents>()->selected == "sa-2c2b9");
     m = step(std::move(m), Msg{AgentsMove{+1000}});
-    CHECK(m.ui.panel.get<pn::Agents>()->selected == "proc-1");
+    CHECK(m.ui.panel.get<pn::Agents>()->selected == "sa-3d3ca");
+    // x on one that is over says so: no key is silent.
+    m = step(std::move(m), Msg{AgentsStop{}});
+    CHECK_FALSE(m.ui.panel.get<pn::Agents>()->confirm_stop);
+    CHECK(has(frame(m), "reviewer has already finished"));
     CHECK(app::subs_key(step(std::move(m), Msg{CloseAgents{}})).job_logs.empty());
 }
 
@@ -947,10 +956,169 @@ TEST_CASE("background: the chip names commands, and quitting with one running as
     for (int w : {70, 100, 160}) CHECK(has(screen(m, w), "npm run"));
 
     m = step(std::move(m), Msg{Quit{}});
-    CHECK(has(m.s.status, "npm run dev is still running \xc2\xb7 ^C again"));
+    // The key first: the bar cuts from the right, and a long command's
+    // name used to push it off the row.
+    CHECK(m.s.status.starts_with("^C again to quit and stop `npm run dev`"));
     CHECK(m.d.quit_armed_until > m.now);
     auto q = step(step(step(Model{}, Msg{JobsChanged{sample_jobs()}}), Msg{AgentsChanged{sample()}}), Msg{Quit{}});
-    CHECK(has(q.s.status, "A subagent and npm run dev are still running"));
+    CHECK(q.s.status.starts_with("^C again to quit and stop a subagent and `npm run dev`"));
+}
+
+// ── What the turn is waiting on, when that is a command ────────────────────
+
+namespace {
+// A turn whose one call is a shell command still running.
+Model waiting_on(nlohmann::json args, std::string printed = {}) {
+    Model m;
+    Message user;
+    user.role = Role::User;
+    user.text = "run the tests";
+    m.d.current.messages.push_back(std::move(user));
+    Message asst;
+    asst.role = Role::Assistant;
+    ToolUse sh;
+    sh.id   = ToolCallId{"call-1"};
+    sh.name = ToolName{"shell"};
+    sh.args = std::move(args);
+    ToolUse::Running r{std::chrono::steady_clock::now() - 12s};
+    r.progress_text = std::move(printed);
+    sh.status = std::move(r);
+    asst.tool_calls.push_back(std::move(sh));
+    m.d.current.messages.push_back(std::move(asst));
+    m.s.phase = phase::ExecutingTool{phase::Active{}};
+    return step(std::move(m), Msg{OpenAgents{}});
+}
+const maya::KeyEvent kCtrlB{maya::CharKey{U'b'}, {.ctrl = true}, {}};
+}  // namespace
+
+TEST_CASE("background panel: a command the turn waits on is listed, and b moves it") {
+    install_stub_deps();
+    Model m = waiting_on({{"command", "npm test"}}, "ok 1\nok 2\n");
+    CHECK(m.ui.panel.get<pn::Agents>()->selected == "call-1");
+    auto f = frame(m);
+    CHECK_FALSE(has(f, "Nothing is running"));   // something plainly is
+    CHECK(has(f, "Background \xc2\xb7 1 running"));
+    CHECK(has(f, "THE TURN IS WAITING ON"));
+    CHECK(has(f, "$ npm test"));
+    CHECK(has(f, "ok 2"));                         // what it printed last
+    CHECK(has(f, "b moves it to the background"));
+    CHECK(has(f, "b background"));
+    CHECK(has(f, "all output"));
+    CHECK_FALSE(has(f, "x stop"));                 // it stops with the turn
+
+    // x says how it does stop, where you are looking.
+    m = step(std::move(m), Msg{AgentsStop{}});
+    CHECK_FALSE(m.ui.panel.get<pn::Agents>()->confirm_stop);
+    CHECK(has(frame(m), "it stops with the turn"));
+
+    // Enter: all of what it has printed, and Esc comes back to its row.
+    {
+        Model v = step(waiting_on({{"command", "npm test"}}, "ok 1\nok 2\n"), Msg{AgentsSend{}});
+        const auto* o = v.ui.panel.get<pn::ToolOutput>();
+        REQUIRE(o);
+        CHECK(o->viewing);
+        CHECK(has(o->entries[static_cast<std::size_t>(o->index)].output, "ok 2"));
+        v = step(std::move(v), Msg{CloseToolOutput{}});
+        REQUIRE(v.ui.panel.get<pn::Agents>());
+        CHECK(v.ui.panel.get<pn::Agents>()->selected == "call-1");
+    }
+
+    // b: the same as Ctrl+B. The answer is in the list, without the way to
+    // the place you are already in.
+    m = step(std::move(m), Msg{AgentsBackground{}});
+    REQUIRE(m.d.detaching.size() == 1);
+    CHECK(m.d.detaching.front() == "call-1");
+    f = frame(m);
+    CHECK(has(f, "moved to the background"));
+    CHECK(has(f, "`npm test`"));
+    CHECK_FALSE(has(f, "^D to watch"));
+    m = step(std::move(m), Msg{AgentsBackground{}});
+    CHECK(m.d.detaching.size() == 1);
+    CHECK(has(frame(m), "already moving to the background"));
+
+    // It becomes proc-2: the cursor goes with it, not to the top row.
+    m = step(std::move(m), Msg{ToolExecOutput{ToolCallId{"call-1"},
+        std::string{"Output so far:\n\n```\nok 1\nok 2\n```\n\n[the user moved this to the background "
+                    "after 12s so the conversation can go on. It is still running as background "
+                    "session proc-2. You will be told when it ends]"}}});
+    aj::Info other;
+    other.id = "sa-9"; other.agent_type = "explorer"; other.title = "Map it";
+    other.background = true; other.state = aj::State::Running;
+    other.started = std::chrono::steady_clock::now() - 300s;
+    m = step(std::move(m), Msg{AgentsChanged{{other}}});
+    m = step(std::move(m), Msg{JobsChanged{sample_jobs()}});
+    CHECK(m.ui.panel.get<pn::Agents>()->selected == "proc-2");
+    CHECK(has(frame(m), "RUNNING IN THE BACKGROUND"));
+}
+
+TEST_CASE("background panel: Ctrl+B in the list is the same key as everywhere") {
+    install_stub_deps();
+    Model m = waiting_on({{"command", "npm test"}});
+    m.ui.composer.queued.push_back({"what does parse() return?", {}});
+    const auto msg = app::on_key(m, kCtrlB);
+    REQUIRE(msg);
+    m = step(std::move(m), *msg);
+    CHECK(m.d.detaching.size() == 1);
+    CHECK(m.ui.composer.queued.front().steer);   // what was waiting behind it goes in
+    CHECK(has(frame(m), "your queued message goes in now"));
+
+    // Started to stop at its time limit: listed all the same, and it says why not.
+    Model k = waiting_on({{"command", "npm test"}, {"on_timeout", "kill"}});
+    auto f = frame(k);
+    CHECK(has(f, "$ npm test"));
+    CHECK(has(f, "so it can't move"));
+    CHECK_FALSE(has(f, "b background"));
+    k = step(std::move(k), Msg{AgentsBackground{}});
+    CHECK(k.d.detaching.empty());
+    CHECK(has(frame(k), "can't move"));
+
+    // What the status row said before the list opened isn't an answer to
+    // anything here; the same words in reply to a key are.
+    Model s = waiting_on({{"command", "npm test"}, {"on_timeout", "kill"}});
+    s = step(std::move(s), Msg{CloseAgents{}});
+    s.s.status = "copied 3 lines";
+    s.s.status_until = maya::anim_now() + 5s;
+    REQUIRE(s.s.status_active(maya::anim_now()));
+    s = step(std::move(s), Msg{OpenAgents{}});
+    CHECK_FALSE(has(frame(s), "copied 3 lines"));
+    s = step(std::move(s), Msg{AgentsBackground{}});
+    CHECK(has(frame(s), "can't move"));
+    s = step(std::move(s), Msg{AgentsMove{+1}});   // moving on dismisses it
+    CHECK_FALSE(has(frame(s), "`npm test` can't move"));
+    s = step(std::move(s), Msg{AgentsBackground{}});
+    CHECK(has(frame(s), "`npm test` can't move"));
+}
+
+TEST_CASE("background panel: agents and commands share one order") {
+    namespace pa = ui::panel::agents;
+    const auto now = std::chrono::steady_clock::now();
+    const auto agent = [&](const char* id, bool running, int started, int ended) {
+        aj::Info a;
+        a.id = id; a.agent_type = "explorer"; a.background = true;
+        a.state = running ? aj::State::Running : aj::State::Done;
+        a.started = now - std::chrono::seconds{started};
+        a.ended = now - std::chrono::seconds{ended};
+        return a;
+    };
+    const auto job = [&](const char* id, bool running, int started, int ended) {
+        tools::bg_jobs::Job j;
+        j.id = id; j.command = "make"; j.running = running;
+        j.started = now - std::chrono::seconds{started};
+        j.ended = now - std::chrono::seconds{ended};
+        return j;
+    };
+    // Running: oldest first, so a new one joins the bottom and nothing you
+    // are looking at moves. Ended: newest first.
+    const std::vector<aj::Info> agents{agent("sa-new", true, 5, 0), agent("sa-old", true, 90, 0),
+                                       agent("sa-done", false, 400, 30)};
+    const std::vector<tools::bg_jobs::Job> jobs{job("proc-1", true, 40, 0), job("proc-2", false, 300, 10),
+                                                job("proc-3", false, 300, 200)};
+    const std::vector<std::string> want{"sa-old", "proc-1", "sa-new", "proc-2", "sa-done", "proc-3"};
+    CHECK(pa::row_ids(agents, jobs) == want);
+    // What holds the turn up is above all of it.
+    const std::vector<pa::Held> held{{"call-1", "npm test", now - 2s, true, ""}};
+    CHECK(pa::row_ids(agents, jobs, held).front() == "call-1");
+    CHECK(pa::default_selection(agents, jobs, held) == "call-1");
 }
 
 TEST_CASE("background: the chip fits its room and never hides how many there are") {

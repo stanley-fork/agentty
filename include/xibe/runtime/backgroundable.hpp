@@ -19,7 +19,9 @@
 #include <vector>
 
 #include "xibe/runtime/model.hpp"
+#include "xibe/runtime/panel/agents.hpp"
 #include "xibe/runtime/view/look.hpp"
+#include "xibe/runtime/view/thread/turn/agent_timeline/background_card.hpp"
 
 namespace xibe::ui {
 
@@ -67,6 +69,58 @@ struct Backgroundable {
         }
     }
     return out;
+}
+
+// The commands the main turn is waiting on, oldest first: the Background
+// list shows them above everything else (panel/agents.hpp Held). All of
+// them, movable or not: what holds the turn up is the question.
+[[nodiscard]] inline std::vector<panel::agents::Held> held_commands(const Model& m) {
+    std::vector<panel::agents::Held> out;
+    if (!m.s.active()) return out;
+    const auto& msgs = m.d.current.messages;
+    for (std::size_t i = msgs.size(); i-- > 0;) {
+        if (msgs[i].opens_turn()) break;
+        for (const auto& tc : msgs[i].tool_calls) {
+            const auto* r = std::get_if<ToolUse::Running>(&tc.status);
+            if (!r || tc.name.value != "shell" || !tc.args.is_object()) continue;
+            const auto cmd = tc.args.find("command");
+            if (cmd == tc.args.end() || !cmd->is_string()) continue;
+            out.push_back({tc.id.value, cmd->get<std::string>(),
+                           r->executing_since.time_since_epoch().count() != 0 ? r->executing_since
+                                                                              : tc.started_at(),
+                           can_background(tc), r->progress_text});
+        }
+    }
+    std::ranges::stable_sort(out, {}, &panel::agents::Held::since);
+    return out;
+}
+
+// The row the Background list's cursor is on. The stored id, while it is
+// listed. A command that was holding the turn and has moved is followed to
+// the job it became (its card says "as proc-2"), and kept until that job is
+// listed; anything else that left the list hands the cursor to the top row.
+[[nodiscard]] inline std::string background_selection(const Model& m, std::string_view selected,
+                                                      const std::vector<panel::agents::Held>& held) {
+    namespace pa = panel::agents;
+    if (pa::find(m.d.agents, selected) || pa::find_job(m.d.jobs, selected)
+        || pa::find_held(held, selected))
+        return std::string{selected};
+    const auto& msgs = m.d.current.messages;
+    for (std::size_t i = msgs.size(); !selected.empty() && i-- > 0;) {
+        for (const auto& tc : msgs[i].tool_calls) {
+            if (tc.id.value != selected) continue;
+            const std::string went = background_departure(tc);
+            if (const auto at = went.find("proc-"); at != std::string::npos) {
+                auto end = at + 5;
+                while (end < went.size() && went[end] >= '0' && went[end] <= '9') ++end;
+                const std::string id = went.substr(at, end - at);
+                return pa::find_job(m.d.jobs, id) ? id : std::string{selected};
+            }
+            return pa::default_selection(m.d.agents, m.d.jobs, held);
+        }
+        if (msgs[i].opens_turn()) break;
+    }
+    return pa::default_selection(m.d.agents, m.d.jobs, held);
 }
 
 // How the toast and the hint name a call: the subagent's description or

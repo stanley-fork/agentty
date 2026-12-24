@@ -310,10 +310,14 @@ struct SkillsSettings : WithFrom {
 // Background commands ("proc-N") are rows too; `logs` is their newest output,
 // read from the log files while the panel is open. Enter opens the whole of
 // it in the output viewer.
+// The list covers the status row, so it says what a key answered itself.
+// `status_before` is what that row said when the list opened or the cursor
+// last moved: old news, not an answer, and not repeated here.
 struct Agents : WithFrom {
     std::string selected;
     bool        confirm_stop = false;
     std::map<std::string, std::vector<std::string>> logs;
+    std::string status_before;
 };
 
 using Variant = std::variant<
