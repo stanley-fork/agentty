@@ -1,0 +1,52 @@
+name: rerun unacquired
+
+# GitHub sometimes never hands a job a runner (macOS mostly): after about
+# fifteen minutes in the queue the job is cancelled with no step run -- "The
+# job was not acquired by Runner of type hosted even after multiple attempts"
+# -- and the run goes red with nothing wrong in it.
+#
+# When that is the ONLY thing wrong with a run, this runs those jobs again.
+# Left alone:
+#   - a run with any job that really ran and failed (a rerun would hide it);
+#   - a run a newer push superseded, or one cancelled by hand (its conclusion
+#     is "cancelled", not "failure");
+#   - a run already on its eighth attempt: two hours without a runner is an
+#     outage, not a blip.
+
+on:
+  workflow_run:
+    workflows: [ci, nightly, release, release macos intel]
+    types: [completed]
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  rerun:
+    name: rerun jobs that never got a runner
+    if: ${{ github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.run_attempt < 8 }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Rerun if nothing in the run actually failed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ github.event.workflow_run.id }}
+        run: |
+          set -eu
+          # One line per job that is neither green nor skipped:
+          #   <conclusion> <started|never> <name>
+          # A job that never got a runner has no runner name and no steps.
+          bad=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN/jobs?filter=latest&per_page=100" --paginate \
+            --jq '.jobs[]
+                  | select(.conclusion != "success" and .conclusion != "skipped")
+                  | "\(.conclusion) \(if ((.runner_name // "") == "" and ((.steps // []) | length) == 0) then "never" else "started" end) \(.name)"')
+          echo "$bad"
+          if [ -z "$bad" ]; then
+            echo "no unfinished job; nothing to do"; exit 0
+          fi
+          if echo "$bad" | grep -qv '^cancelled never '; then
+            echo "a job ran and did not pass: leaving the run as it is"; exit 0
+          fi
+          echo "only unacquired jobs: rerunning them"
+          gh run rerun "$RUN" --repo "$GITHUB_REPOSITORY" --failed
