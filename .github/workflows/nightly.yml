@@ -295,7 +295,8 @@ jobs:
   # stalled the v0.9.75 release's Intel leg. Actions caches are scoped to the
   # ref that wrote them, and a release runs on a tag, so the release can't
   # warm its own cache for the next tag. This job runs on master, where every
-  # that here — release-macos-intel.yml only restores. Content-addressed
+  # ref can read what it saves, so the building happens here and
+  # release-macos-intel.yml only restores. Content-addressed
   # key (formula versions), so prune-caches never touches it.
   brew-intel-cache:
     name: Intel Homebrew cache (gcc, openssl)
@@ -365,6 +366,32 @@ jobs:
         run: |
           echo "::error::the Intel compiler cache was built but not saved; the next release will build gcc itself"
           exit 1
+      # release-macos-intel.yml links the cached kegs and builds with them,
+      # with no `brew install` (that would rebuild gcc's dependencies from
+      # source: no Intel bottles). That only works while the cached gcc runs
+      # against the libraries this image ships. Check it here every night,
+      # the same way the release does, so a release never finds out first.
+      - name: Restore the cache to check it
+        if: steps.restore.outputs.cache-hit == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            /usr/local/Cellar/gcc
+            /usr/local/Cellar/openssl@3
+          key: ${{ steps.key.outputs.key }}
+      - name: The cached compilers work on this image as they are
+        if: steps.restore.outputs.cache-hit == 'true'
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+        run: |
+          brew link --overwrite gcc openssl@3
+          gxx="$(ls "$(brew --prefix gcc)"/bin/g++-* | grep -E 'g\+\+-[0-9]+$' | sort -V | tail -1)"
+          "$gxx" --version | head -1
+          printf '#include <string>\nint main() { return std::string("x").size() == 1 ? 0 : 1; }\n' > /tmp/probe.cpp
+          "$gxx" -std=c++26 -O1 /tmp/probe.cpp -o /tmp/probe
+          /tmp/probe
+          ls -l "$(brew --prefix openssl@3)/lib/libssl.a"
+          command -v ninja
 
   # GCC, not Apple clang: i18n.cpp uses std::atomic<std::shared_ptr<T>>,
   # which libc++ doesn't implement. And jaal needs P1061 (GCC 16).
