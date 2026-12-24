@@ -174,6 +174,9 @@ jobs:
   build-test:
     name: build (linux gcc)
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: write   # the last step deletes the ccache entry it restored
     steps:
       - uses: actions/checkout@v5
         with:
@@ -298,6 +301,30 @@ jobs:
           ./build/xibe --version
           cmake -DBIN=./build/xibe -DPAGE=docs/website/static/paste.html \
                 -P tests/lint/paste_page_sync.cmake
+      - name: Drop the ccache entry this run restored
+        # This job's post step saves its ccache as a NEW entry (key +
+        # timestamp), 2.7 GB of it, and leaves the one it restored. Two of
+        # them put the repo over GitHub's 10 GB cap, and what GitHub evicts
+        # then is whatever was used least recently, not the duplicate. On
+        # 2026-12-24 two pushes four minutes apart cost the Intel compiler
+        # cache (3.5 hours to build), vcpkg, and the macOS and msvc compile
+        # caches: the next run compiled for an hour. prune-caches would
+        # have removed the duplicate, at the start of the NEXT run.
+        #
+        # So the old entry goes first, seconds before its successor is
+        # written. Only on a push that built: a failed or cancelled job
+        # keeps what it restored, and a PR leaves master's entry alone.
+        if: success() && github.event_name == 'push'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/caches?per_page=100&key=ccache-linux-gcc16-release-bin-&ref=$GITHUB_REF" \
+            --jq '.actions_caches[] | "\(.id)\t\(.key)"' \
+            | while IFS="$(printf '\t')" read -r id key; do
+                echo "delete: $key"
+                gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/caches/$id" >/dev/null || true
+              done
 
   # macOS. Not a courtesy leg: a Mac is a first-class sandbox platform
   # (seatbelt via claybin), and with no mac job every one of these shipped
