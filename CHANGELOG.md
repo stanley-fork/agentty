@@ -4,6 +4,8 @@ All notable changes to xibe (called agentty up to 0.9.77). Versions follow [SemV
 
 ## [Unreleased]
 
+## [0.9.84] - 2026-12-24
+
 ### Added
 - **All of a background command's output, live.** Ctrl+O lists background
   commands with every other call, pinned on top with a `● LIVE` badge while
