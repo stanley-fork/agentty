@@ -93,7 +93,9 @@ jobs:
           # mid-build, then attempt 1 ended without macos-arm64). That red X
           # duplicates the release run's own and fixes nothing, so:
           #   * a release run for this tag still going -> skip everything;
-          #     its completion fires this workflow again.
+          #     its completion fires this workflow again. Not on a manual
+          #     dispatch: whoever asked wants what is on the release pinned
+          #     now (v0.9.84: every channel sat behind one slow leg).
           #   * otherwise skip just the manifests whose binaries are missing
           #   from SHA256SUMS, with a warning; re-running the release's failed
           #   legs re-triggers this. A manual dispatch still fails on them.
@@ -101,7 +103,7 @@ jobs:
           busy=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow release.yml \
                    --branch "$TAG" --limit 20 --json status \
                    --jq '[.[] | select(.status != "completed")] | length')
-          if [ "${busy:-0}" -gt 0 ]; then
+          if [ "${busy:-0}" -gt 0 ] && [ "$GITHUB_EVENT_NAME" != workflow_dispatch ]; then
             echo "::notice::release run for $TAG still in progress; reconcile runs again when it completes"
             printf 'brew=false\nscoop=false\naur=false\n' >> "$GITHUB_OUTPUT"
             exit 0
