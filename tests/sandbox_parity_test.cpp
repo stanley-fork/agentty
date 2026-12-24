@@ -549,12 +549,22 @@ TEST_CASE("sandbox: a degraded wall is named in words, for the user and the mode
     const ag::DegradedWall proc{"process.isolation", "none", "unavailable"};
     CHECK(ag::degraded_phrase(net) == "network: not isolated");
     CHECK(ag::degraded_meaning(net).find("share your network") != std::string::npos);
+#ifdef __APPLE__
+    // Seatbelt does wall the trusted files; what it cannot give is a
+    // private /tmp, so that is what "partial" names on a Mac.
+    CHECK(ag::degraded_phrase(fsw) == "/tmp: shared with this Mac");
+    CHECK(ag::degraded_meaning(fsw).find("$TMPDIR") != std::string::npos);
+#else
     CHECK(ag::degraded_phrase(fsw) == "protected files: tool gate only");
     CHECK(ag::degraded_meaning(fsw).find(".git/hooks") != std::string::npos);
+#endif
     CHECK(ag::degraded_phrase(proc) == "other processes: visible");
     // Every phrase is plain words, never claybin's dotted name.
     for (const auto& w : {net, fsw, proc})
         CHECK(ag::degraded_phrase(w).find('.') == std::string::npos);
+    // "none" reads the same on every host.
+    CHECK(ag::degraded_phrase({"filesystem.write", "none", "unavailable"})
+          == "writes: not confined");
 }
 
 TEST_CASE("sandbox masks: the credential name list covers what repos hold") {
