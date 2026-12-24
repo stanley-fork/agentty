@@ -1378,7 +1378,7 @@ Cmd token_refreshed(Model& m, auth::TokenResult result) {
                     m.d.current.messages.pop_back();
                 }
             }
-            end_turn(m.s.phase);
+            abandon_turn(m);
         }
 
         auto cmd = set_status_toast(m, std::move(text),

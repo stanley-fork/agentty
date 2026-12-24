@@ -1,0 +1,126 @@
+name: brew intel cache
+
+# ── Intel Homebrew compilers, built once and cached for releases ─────────
+# Homebrew ships no Intel bottle for gcc 16 (or the openssl it pulls), so
+# `brew install` on macos-15-intel compiles them: 2h+ for gcc alone, which
+# stalled the v0.9.75 release's Intel leg. Actions caches are scoped to the
+# ref that wrote them, and a release runs on a tag, so the release can't
+# warm its own cache for the next tag. This runs on master, where every ref
+# can read what it saves, so the building happens here and
+# release-macos-intel.yml only restores. Content-addressed key (formula
+# versions), so prune-caches never touches it.
+#
+# Its own workflow, not a job of the nightly it used to be: the nightly
+# takes one run at a time, so while this built gcc (up to five hours) the
+# next nightly, and any manual one, waited behind it with every test lane
+# idle. Nothing waits for this and nothing reads its result but the Intel
+# release build.
+
+on:
+  schedule:
+    - cron: "30 1 * * *"   # 01:30 UTC, ahead of the nightly
+  workflow_dispatch:
+
+# A second run waits for the first instead of cancelling hours of gcc.
+concurrency:
+  group: brew-intel-cache
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  brew-intel-cache:
+    name: Intel Homebrew cache (gcc, openssl)
+    runs-on: macos-15-intel
+    timeout-minutes: 300
+    steps:
+      - name: Key = formula versions
+        id: key
+        run: |
+          brew update --quiet
+          v=$(brew info --json=v2 gcc openssl@3 | jq -r '[.formulae[] | .name + "-" + .versions.stable] | join("_")')
+          echo "key=brew-intel-v1-$v" >> "$GITHUB_OUTPUT"
+      - id: restore
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            /usr/local/Cellar/gcc
+            /usr/local/Cellar/openssl@3
+          key: ${{ steps.key.outputs.key }}
+          lookup-only: true
+      - name: Build what has no bottle
+        if: steps.restore.outputs.cache-hit != 'true'
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+        run: brew install gcc openssl@3
+      - if: steps.restore.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            /usr/local/Cellar/gcc
+            /usr/local/Cellar/openssl@3
+          key: ${{ steps.key.outputs.key }}
+      # A save that fails is only a warning: on 2026-12-24 the cache service
+      # timed out, the job went green with nothing saved, and the release
+      # that followed spent 2h45m building gcc again. Look, save once more,
+      # and go red if it still isn't there.
+      - id: saved
+        if: steps.restore.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            /usr/local/Cellar/gcc
+            /usr/local/Cellar/openssl@3
+          key: ${{ steps.key.outputs.key }}
+          lookup-only: true
+      - if: steps.restore.outputs.cache-hit != 'true' && steps.saved.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            /usr/local/Cellar/gcc
+            /usr/local/Cellar/openssl@3
+          key: ${{ steps.key.outputs.key }}
+      - id: saved2
+        if: steps.restore.outputs.cache-hit != 'true' && steps.saved.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            /usr/local/Cellar/gcc
+            /usr/local/Cellar/openssl@3
+          key: ${{ steps.key.outputs.key }}
+          lookup-only: true
+      - name: The cache must exist
+        if: steps.restore.outputs.cache-hit != 'true' && steps.saved.outputs.cache-hit != 'true' && steps.saved2.outputs.cache-hit != 'true'
+        run: |
+          echo "::error::the Intel compiler cache was built but not saved; the next release will build gcc itself"
+          exit 1
+      # release-macos-intel.yml links the cached kegs and builds with them,
+      # with no `brew install` (that would rebuild gcc's dependencies from
+      # source: no Intel bottles). That only works while the cached gcc runs
+      # against the libraries this image ships. Check it here every night,
+      # the same way the release does, so a release never finds out first.
+      - name: Restore the cache to check it
+        if: steps.restore.outputs.cache-hit == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            /usr/local/Cellar/gcc
+            /usr/local/Cellar/openssl@3
+          key: ${{ steps.key.outputs.key }}
+      - name: The cached compilers work on this image as they are
+        if: steps.restore.outputs.cache-hit == 'true'
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+        run: |
+          # The image has its own openssl@3 linked; brew won't link a second
+          # version over it.
+          brew unlink openssl@3 || true
+          brew link --overwrite gcc openssl@3
+          gxx="$(ls "$(brew --prefix gcc)"/bin/g++-* | grep -E 'g\+\+-[0-9]+$' | sort -V | tail -1)"
+          "$gxx" --version | head -1
+          printf '#include <string>\nint main() { return std::string("x").size() == 1 ? 0 : 1; }\n' > /tmp/probe.cpp
+          "$gxx" -std=c++26 -O1 /tmp/probe.cpp -o /tmp/probe
+          /tmp/probe
+          ls -l "$(brew --prefix openssl@3)/lib/libssl.a"
+          command -v ninja

@@ -143,9 +143,10 @@ if [ -x "$root/scripts/check-submodules-pushed.sh" ]; then
 fi
 
 # ---- have the tests run? -----------------------------------------------------
-# Per job, not per run: the Intel Mac cache job can keep a nightly "in
-# progress" for hours after every test lane has finished, and it decides
-# nothing here. The newest run whose other jobs all passed, or one of them
+# Per job, not per run: one lane still waiting for a runner keeps a run "in
+# progress" long after the rest have answered, and the Intel Mac compiler
+# cache (its own workflow now, a nightly job in older runs) decides nothing
+# here. The newest run whose other jobs all passed, or one of them
 # failed, is the answer; a cancelled or unfinished run says nothing.
 nightly_verdict() {
     gh run list --repo xibe-ai/xibe --workflow nightly.yml --branch "$BRANCH" -L 6 \

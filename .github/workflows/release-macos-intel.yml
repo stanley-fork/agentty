@@ -3,7 +3,7 @@ name: release macos intel
 # The Intel mac binary (xibe-macos-x86_64), on its own.
 #
 # It used to be a matrix leg of release.yml's macOS job. Homebrew has no Intel
-# bottle for gcc 16, so when the nightly's compiler cache misses this build
+# bottle for gcc 16, so when the compiler cache (brew-intel-cache.yml) misses this build
 # compiles gcc first: about four hours, against eighty minutes for everything
 # else. As a leg of that job it held the whole release back -- the final
 # checksums, Homebrew, Scoop, AUR, winget and the release gate all sat behind
@@ -59,7 +59,7 @@ jobs:
           git submodule update --init --recursive --force
       - name: Intel Homebrew cache key
         # Homebrew has no Intel bottle for gcc 16: building it is 2h+. The
-        # nightly's brew-intel-cache job builds it on master and saves it;
+        # brew-intel-cache.yml builds it on master and saves it;
         # here we only restore. A miss (formula just bumped, or the save
         # failed) falls back to building.
         id: brewkey
@@ -80,8 +80,8 @@ jobs:
         # Intel bottles at all now (Tier 3 since September 2026), so asking
         # it for gcc's dependencies upgrades zstd from source and, to build
         # that, cmake: 27 minutes for libraries the image already has in a
-        # version the cached gcc runs against. The nightly checks the same
-        # thing on master every day. If it stops holding, fall through to
+        # version the cached gcc runs against. brew-intel-cache.yml checks the
+        # same thing on master every day. If it stops holding, fall through to
         # the slow install below.
         id: kegs
         if: steps.brewcache.outputs.cache-hit == 'true'

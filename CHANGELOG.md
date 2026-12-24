@@ -44,6 +44,12 @@ All notable changes to xibe (called agentty up to 0.9.77). Versions follow [SemV
   start a turn about it. It now waits for the conversation it belongs
   to. One that arrived while another conversation was loading was
   dropped; it is kept too.
+- **Leaving a conversation while it compacts no longer breaks the next
+  one.** Ctrl+N, opening another conversation or losing sign-in during a
+  compaction ended the request but left xibe believing one was running:
+  the next message, in whatever conversation came next, was sent as a
+  summary request and its reply was filed as a compaction instead of
+  shown. Esc always cleared this; those three now do too.
 - **`/new` from an editor waits for the running turn.** Over ACP it
   cleared the conversation at once, under a turn still running, whose
   reply and tool results then landed in the new one. It queues like any

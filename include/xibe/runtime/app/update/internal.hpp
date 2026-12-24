@@ -167,6 +167,20 @@ void restore_todo_from_thread(Model& m);
 // themselves.
 [[nodiscard]] Cmd deliver_bg_notices_idle(Model& m, std::vector<std::string> notices);
 
+// End the turn in flight because its conversation is going away (a new
+// thread, another one opened, sign-in lost), not because it finished. A
+// compaction is a turn too, with state of its own outside the phase: left
+// set, the next message in whatever thread came next was sent as a summary
+// request and its reply filed as a compaction. Esc has always cleared it;
+// these teardowns did not.
+inline void abandon_turn(Model& m) {
+    end_turn(m.s.phase);
+    m.s.compacting              = false;
+    m.s.compaction_target_index = 0;
+    m.s.compaction_ceiling      = 0;
+    m.s.compaction_buffer.clear();
+}
+
 Cmd            submit_message(Model& m);
 // A queued/drained composer payload as the User message the wire gets:
 // image bytes lifted onto `images`, `/skill` activation spliced in. The one

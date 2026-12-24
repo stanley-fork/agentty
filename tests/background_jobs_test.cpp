@@ -262,6 +262,37 @@ TEST_CASE("bg reducer: a notice that arrives while a thread loads is not lost") 
     CHECK(any_user_has(m, kNotice));
 }
 
+TEST_CASE("reducer: a compaction in flight is dropped with its thread, not carried into the next") {
+    // Esc clears the compaction state; ^N and opening another thread ended
+    // the turn without it. The next message in the new thread then went out
+    // as a summary request and its reply was filed as a compaction.
+    install_stub_deps();
+    auto compacting = [] {
+        auto m = idle_model("turn");
+        m = send(std::move(m), Msg{CompactContext{}});
+        REQUIRE(m.s.compacting);
+        m.s.compaction_buffer = "half a summary";
+        return m;
+    };
+
+    auto fresh = send(compacting(), Msg{NewThread{}});
+    CHECK_FALSE(fresh.s.compacting);
+    CHECK(fresh.s.compaction_buffer.empty());
+    CHECK(fresh.s.is_idle());
+
+    auto m = compacting();
+    Thread other;
+    other.id = ThreadId{"t-other"};
+    Message u; u.role = Role::User; u.text = "elsewhere";
+    other.messages.push_back(std::move(u));
+    m.s.loading_thread = other.id;
+    m.s.thread_loading = true;
+    m = send(std::move(m), Msg{ThreadLoaded{std::move(other)}});
+    CHECK(m.d.current.id.value == "t-other");
+    CHECK_FALSE(m.s.compacting);
+    CHECK(m.s.compaction_buffer.empty());
+}
+
 TEST_CASE("bg reducer: a job the user stopped is told to the model without a turn") {
     install_stub_deps();
     const auto said = bg::format_stopped("proc-1", "npm run dev");

@@ -15,7 +15,7 @@ name: rerun unacquired
 
 on:
   workflow_run:
-    workflows: [ci, nightly, release, release macos intel]
+    workflows: [ci, nightly, release, release macos intel, brew intel cache]
     types: [completed]
 
 permissions:

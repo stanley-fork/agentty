@@ -269,7 +269,7 @@ static void park_pending_notices(Model& m) {
     // A fresh empty thread has no live turn — drop any streaming phase and
     // hand the kernel back so a mid-stream swap can't leave the wire running
     // against a thread that no longer exists.
-    end_turn(m.s.phase);
+    abandon_turn(m);
     // A prompt waiting on the user belonged to that turn too.
     m.d.pending_permission.reset();
     m.d.pending_question.reset();
@@ -1085,7 +1085,7 @@ Cmd thread_list_update(Model& m, msg::ThreadListMsg tm) {
             // Order matters: hand the kernel back BEFORE the transcript is
             // rehydrated so a late delta can't land against a half-swapped
             // model.
-            end_turn(m.s.phase);
+            abandon_turn(m);
             m.d.pending_permission.reset();
             m.d.pending_question.reset();
             m.d.pending_git_review.reset();
