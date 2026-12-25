@@ -161,7 +161,8 @@ check "snap does not override TERM" '! grep -q "TERM:" "$tmp/snap.yaml"'
 # Ubuntu refuses user namespaces to a program with no profile allowing them,
 # and the sandbox is built from them. The package's scripts write that
 # profile, only where it applies and only if this AppArmor accepts it.
-if command -v ar >/dev/null 2>&1 && command -v md5sum >/dev/null 2>&1; then
+# Linux only: build.sh needs GNU install and tar, and releases build it there.
+if [ "$(uname -s)" = Linux ] && command -v ar >/dev/null 2>&1 && command -v md5sum >/dev/null 2>&1; then
     printf '#!/bin/sh\necho xibe\n' > "$tmp/xibe-bin"; chmod +x "$tmp/xibe-bin"
     sh "$src/packaging/deb/build.sh" 9.9.9 amd64 "$tmp/xibe-bin" "$tmp/deb" >/dev/null 2>&1
     mkdir -p "$tmp/debx"

@@ -65,6 +65,9 @@ All notable changes to xibe (called agentty up to 0.9.77). Versions follow [SemV
   kernels where landlock cannot tell them apart), `/dev` is the same short
   list of devices a namespace sandbox has, and UDP is closed on kernels
   where landlock only covers TCP.
+- **On a Mac, a secret renamed or created right after a command is masked
+  for the next one.** Changes to a folder within the same second went
+  unnoticed, so the next sandboxed command could read the file.
 - **Without user namespaces, renaming a masked file unmasked it.**
   `mv .env notes.txt` in one command and `cat notes.txt` in the next
   printed the secret, and so did a hard link. A mask now follows the

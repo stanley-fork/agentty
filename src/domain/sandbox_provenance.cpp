@@ -24,6 +24,7 @@
 #include <filesystem>
 #include <iterator>
 #include <map>
+#include <optional>
 #include <span>
 #include <string>
 #include <vector>
@@ -611,6 +612,25 @@ void follow_masked_files(const std::filesystem::path& root, int depth,
 }
 #endif
 
+// A directory's mtime at the filesystem's own precision; nullopt when it can't
+// be read. On macOS libstdc++'s last_write_time drops the nanoseconds (it
+// knows st_mtim, and Darwin spells it st_mtimespec), so two changes inside one
+// second read the same: `mv .env notes.txt` right after a command left the
+// stamp, and with it the mask list, as they were.
+[[nodiscard]] std::optional<std::uint64_t> dir_mtime(const std::filesystem::path& dir) {
+#if MAYA_OS_APPLE
+    struct stat st{};
+    if (::stat(dir.c_str(), &st) != 0) return std::nullopt;
+    return static_cast<std::uint64_t>(st.st_mtimespec.tv_sec) * 1'000'000'000ull
+        + static_cast<std::uint64_t>(st.st_mtimespec.tv_nsec);
+#else
+    std::error_code ec;
+    const auto mt = std::filesystem::last_write_time(dir, ec);
+    if (ec) return std::nullopt;
+    return static_cast<std::uint64_t>(mt.time_since_epoch().count());
+#endif
+}
+
 // A fingerprint of the DIRECTORY SHAPE that `sweep` above traverses: the
 // mtime of every directory it would descend into, folded together.
 //
@@ -637,9 +657,7 @@ std::uint64_t dir_stamp(const std::filesystem::path& dir, int depth_left) {
         h *= 1099511628211ull;
     };
 
-    const auto mt = std::filesystem::last_write_time(dir, ec);
-    if (!ec)
-        mix(static_cast<std::uint64_t>(mt.time_since_epoch().count()));
+    if (const auto mt = dir_mtime(dir)) mix(*mt);
 
     std::filesystem::directory_iterator it{
         dir, std::filesystem::directory_options::skip_permission_denied, ec};
