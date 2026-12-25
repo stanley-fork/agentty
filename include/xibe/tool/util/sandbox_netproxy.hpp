@@ -149,6 +149,12 @@ struct HttpRequest {
 };
 [[nodiscard]] HttpRequest parse_http_request(std::string_view head);
 
+// Is `addr` (a literal) one of THIS machine's addresses, on any interface?
+// The dial refuses those along with the private ranges: a host's own global
+// address reaches everything it binds to 0.0.0.0 or ::, and no range rule
+// knows it is local.
+[[nodiscard]] bool is_host_address(std::string_view addr) noexcept;
+
 // TESTS ONLY. Replace the address filter the dial applies (nullptr puts
 // is_blocked_address back), so a test can aim a real Proxy at a loopback
 // listener. Named for_test like the other seams; production never calls it.

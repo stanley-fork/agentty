@@ -161,4 +161,23 @@ TEST_CASE("netproxy: a refused connect falls through to 502, the filter to 403")
     np::set_dial_filter_for_test(nullptr);
 }
 
+TEST_CASE("netproxy: the machine's own addresses and translated v4 are refused") {
+    // A host's own global address is not in any private range, and every
+    // service bound to 0.0.0.0 or :: answers on it.
+    CHECK(np::is_host_address("127.0.0.1"));          // lo: every host has it
+    CHECK_FALSE(np::is_host_address("203.0.113.7"));  // documentation range: nobody's
+    CHECK_FALSE(np::is_host_address("not-an-address"));
+
+    // NAT64 and SIIT wrap a v4 address; a translator unwraps it.
+    CHECK(np::is_blocked_address("64:ff9b::7f00:1"));       // 127.0.0.1
+    CHECK(np::is_blocked_address("64:ff9b::a9fe:a9fe"));    // 169.254.169.254
+    CHECK(np::is_blocked_address("64:ff9b::c0a8:1"));       // 192.168.0.1
+    CHECK_FALSE(np::is_blocked_address("64:ff9b::5db8:d822")); // 93.184.216.34, public
+    CHECK(np::is_blocked_address("64:ff9b:1::1"));          // local-use NAT64
+    CHECK(np::is_blocked_address("::ffff:0:7f00:1"));       // SIIT 127.0.0.1
+    CHECK(np::is_blocked_address("fec0::1"));               // site-local
+    CHECK(np::is_blocked_address("2001:db8::1"));           // documentation
+    CHECK_FALSE(np::is_blocked_address("2606:4700:4700::1111"));   // a public resolver
+}
+
 #endif  // __linux__

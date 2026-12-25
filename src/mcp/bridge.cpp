@@ -1462,12 +1462,7 @@ std::vector<tools::ToolDef> build_pool(const maya::unlocked& cap, PoolHandle& ou
             const std::string command = spec.value("command", std::string{});
             const std::string url     = spec.value("url", std::string{});
             if (!command.empty() && url.empty()) {
-                std::vector<std::string> args;
-                if (spec.contains("args") && spec["args"].is_array())
-                    for (const auto& a : spec["args"])
-                        if (a.is_string()) args.push_back(a.get<std::string>());
-                const std::string h =
-                    tools::plugin::server_spec_hash(command, url, args);
+                const std::string h = tools::plugin::server_spec_hash(spec);
                 if (h.empty() || !approvals.approved(h)) {
                     std::fprintf(stderr,
                         "mcp: skipping untrusted project server '%s' — approve it\n"
@@ -1770,8 +1765,7 @@ PluginModel plugin_model() {
             } else if (cs.source.locus == scope::Locus::Project
                        && !whole_source_trusted(cs)
                        && !approvals.approved(
-                              tools::plugin::server_spec_hash(
-                                  cs.command, cs.url, cs.args))) {
+                              tools::plugin::server_spec_hash(cs.spec))) {
                 ss.untrusted = true;
                 ss.error = "untrusted project config — approve to enable";
             } else {
@@ -1798,8 +1792,7 @@ PluginModel plugin_model() {
                        && !cs.command.empty() && cs.url.empty()
                        && !whole_source_trusted(cs)
                        && !approvals.approved(
-                              tools::plugin::server_spec_hash(
-                                  cs.command, cs.url, cs.args))) {
+                              tools::plugin::server_spec_hash(cs.spec))) {
                 // A project (workspace-local) stdio server whose OWN spec
                 // hasn't been approved won't connect (the per-server RCE
                 // gate). Same spec hash (command+url+args) the connect loop

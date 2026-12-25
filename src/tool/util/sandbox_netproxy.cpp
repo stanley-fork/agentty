@@ -8,6 +8,7 @@
 #if MAYA_OS_LINUX || MAYA_OS_APPLE
 #include <arpa/inet.h>
 #include <fcntl.h>
+#include <ifaddrs.h>
 #include <netdb.h>
 #include <netinet/in.h>
 #include <poll.h>
@@ -76,8 +77,28 @@ bool v6_blocked(const unsigned char b[16]) noexcept {
         unsigned char v4[4] = {b[12], b[13], b[14], b[15]};
         return v4_blocked(v4);
     }
+    // ::ffff:0:a.b.c.d (SIIT, RFC 2765) and 64:ff9b::/96 (NAT64, RFC 6052)
+    // carry a v4 address in their last four bytes, and a translator on the
+    // path turns either back into it: 64:ff9b::7f00:1 is 127.0.0.1 behind a
+    // NAT64 gateway. Judge the address they stand for. 64:ff9b:1::/48 is the
+    // local-use NAT64 prefix (RFC 8215): private by definition.
+    {
+        bool siit = b[8] == 0xff && b[9] == 0xff && b[10] == 0 && b[11] == 0;
+        for (int i = 0; i < 8 && siit; ++i) siit = b[i] == 0;
+        bool nat64 = b[0] == 0x00 && b[1] == 0x64 && b[2] == 0xff && b[3] == 0x9b;
+        if (nat64 && b[4] == 0x00 && b[5] == 0x01) return true;
+        for (int i = 4; i < 12 && nat64; ++i) nat64 = b[i] == 0;
+        if (siit || nat64) {
+            unsigned char v4[4] = {b[12], b[13], b[14], b[15]};
+            return v4_blocked(v4);
+        }
+    }
     // fc00::/7 — unique local, the IPv6 LAN.
     if ((b[0] & 0xfe) == 0xfc) return true;
+    // fec0::/10 — site-local. Deprecated, and still routed on old networks.
+    if (b[0] == 0xfe && (b[1] & 0xc0) == 0xc0) return true;
+    // 2001:db8::/32 — documentation, like its v4 counterparts above.
+    if (b[0] == 0x20 && b[1] == 0x01 && b[2] == 0x0d && b[3] == 0xb8) return true;
     // fe80::/10 — link-local.
     if (b[0] == 0xfe && (b[1] & 0xc0) == 0x80) return true;
     // ff00::/8 — multicast.
@@ -436,6 +457,7 @@ bool Proxy::running() const noexcept { return false; }
 std::uint64_t Proxy::refused() const noexcept { return 0; }
 std::uint64_t Proxy::served() const noexcept { return 0; }
 void set_dial_filter_for_test(bool (*)(std::string_view) noexcept) noexcept {}
+bool is_host_address(std::string_view) noexcept { return false; }
 }  // namespace xibe::tools::util::sandbox::netproxy
 
 #else
@@ -505,7 +527,12 @@ std::vector<Addr> resolve_filtered(const std::string& host, std::uint16_t port,
         else
             continue;
         if (!::inet_ntop(a->ai_family, src, txt, sizeof txt)) continue;
-        if (filter ? filter(txt) : is_blocked_address(txt)) {
+        // The shipped filter has a second half the ranges cannot express:
+        // this machine's OWN addresses. A laptop with a global IPv6 address
+        // (most of them, on any v6 network) or a server with a public v4 one
+        // has every service it binds to :: or 0.0.0.0 reachable AT that
+        // address, and no range rule calls it private.
+        if (filter ? filter(txt) : (is_blocked_address(txt) || is_host_address(txt))) {
             any_blocked = true;
             AGT_LOG(Tool, Warn, "sandbox.proxy.refused", "host={} addr={} port={}",
                     host, txt, port);
@@ -819,6 +846,31 @@ void conn_step(Conn& c, std::atomic<std::uint64_t>& refused_count,
 }
 
 }  // namespace
+
+bool is_host_address(std::string_view addr) noexcept {
+    char buf[64];
+    if (addr.empty() || addr.size() >= sizeof buf) return false;
+    std::memcpy(buf, addr.data(), addr.size());
+    buf[addr.size()] = '\0';
+    in_addr v4{};
+    in6_addr v6{};
+    const bool is4 = ::inet_pton(AF_INET, buf, &v4) == 1;
+    if (!is4 && ::inet_pton(AF_INET6, buf, &v6) != 1) return false;
+    ifaddrs* ifs = nullptr;
+    if (::getifaddrs(&ifs) != 0) return false;
+    bool own = false;
+    for (const ifaddrs* i = ifs; i && !own; i = i->ifa_next) {
+        if (!i->ifa_addr) continue;
+        if (is4 && i->ifa_addr->sa_family == AF_INET)
+            own = std::memcmp(&reinterpret_cast<const sockaddr_in*>(i->ifa_addr)->sin_addr,
+                              &v4, sizeof v4) == 0;
+        else if (!is4 && i->ifa_addr->sa_family == AF_INET6)
+            own = std::memcmp(&reinterpret_cast<const sockaddr_in6*>(i->ifa_addr)->sin6_addr,
+                              &v6, sizeof v6) == 0;
+    }
+    ::freeifaddrs(ifs);
+    return own;
+}
 
 void set_dial_filter_for_test(bool (*blocked)(std::string_view) noexcept) noexcept {
     g_dial_filter_for_test.store(blocked, std::memory_order_relaxed);

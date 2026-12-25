@@ -466,7 +466,7 @@ The same shipped policy on a host with **no user namespaces** — Ubuntu
   filesystem.read        strong   landlock (per-entry masks)
   filesystem.write       strong   landlock
   filesystem.exec        strong   landlock
-  network.isolation      strong   landlock net: proxy port only (tcp+udp)
+  network.isolation      partial  landlock net: one port, any address (tcp+udp)
   process.isolation      NONE     unavailable
   syscall.filter         strong   seccomp-bpf: x86_64+i386 (x32 denied)
   resource.pids          strong   cgroup2 pids.max
@@ -491,7 +491,13 @@ What changes without namespaces, and what it costs:
   host) is the wall that catches a write there.
 - **Network goes through the same proxy**, which now listens on the host's
   loopback; landlock lets the command connect to that one port and nothing
-  else. Landlock sees UDP from abi 10; below that the syscall filter refuses
+  else. A landlock rule names a port, not a host, so this wall is
+  **partial**: a command that skips the proxy and dials direct reaches that
+  port number on any address (measured: the LAN answered "connection
+  refused" on it, where every other port was denied). The proxy's address
+  filter and **Allowed hosts** bind a well-behaved client there, not a
+  hostile one, and the pane, the banner and the model are told so. Landlock
+  sees UDP from abi 10; below that the syscall filter refuses
   datagram sockets, and ping sockets on every abi. A command cannot listen
   on a port. Network **None** becomes a landlock rule that refuses every TCP
   and UDP connection.

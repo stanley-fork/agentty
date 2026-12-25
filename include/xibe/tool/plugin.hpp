@@ -188,6 +188,10 @@ disabled_tools(const std::filesystem::path& path, const std::string& server);
 [[nodiscard]] std::string server_spec_hash(const std::string& command,
                                            const std::string& url,
                                            const std::vector<std::string>& args);
+// The same from the entry, which also covers its `env` and `cwd`: both decide
+// what runs (NODE_OPTIONS, LD_PRELOAD, a directory with its own modules), so
+// changing either voids the approval. Every gate uses this form.
+[[nodiscard]] std::string server_spec_hash(const nlohmann::json& entry);
 
 // The `xibe plugin` CLI: verb ∈ {add, remove, list} with the argv tail
 // after the verb. Returns a process exit code. Prints results/errors and,

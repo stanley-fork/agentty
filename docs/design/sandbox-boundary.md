@@ -161,7 +161,7 @@ with `user_namespaces = false`:
 | `syscall.filter` | strong (seccomp-bpf) | **strong (seccomp-bpf)** |
 | `resource.memory` | strong (cgroup2) | **strong (cgroup2)** |
 | `privilege.drop` | strong | **strong** |
-| `network.isolation` | strong (netns) | **strong (landlock net: proxy port only)** on abi 10+ |
+| `network.isolation` | strong (netns) | **partial (landlock net: one port, any address)**: a rule names a port, not a host |
 | `process.isolation` | strong (userns+pidns) | none |
 
 > **Correction (2026-11, see [sandbox-roadmap.md](sandbox-roadmap.md)).** The

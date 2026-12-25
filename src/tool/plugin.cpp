@@ -153,9 +153,9 @@ bool is_project_config_trusted(Io io) {
     return scope::load_approvals(kMcpApprovalsLeaf).approved(h);
 }
 
-// The spawn-identity hash for one server: the command + url + args that would
-// actually run. Canonical + stable so the file side (plugin.cpp) and the live
-// side (bridge connect loop) agree. Empty command AND url → empty hash.
+// The spawn-identity hash for one server: everything in its entry that
+// decides what runs. Canonical + stable so the file side (plugin.cpp) and the
+// live side (bridge connect loop) agree. Empty command AND url -> empty hash.
 std::string server_spec_hash(const std::string& command,
                              const std::string& url,
                              const std::vector<std::string>& args) {
@@ -167,16 +167,52 @@ std::string server_spec_hash(const std::string& command,
     return scope::content_hash(blob);
 }
 
-namespace {
-// Adapt a JSON server entry into the string-based hash.
-[[nodiscard]] std::string spec_hash_of_entry(const nlohmann::json& entry) {
+// The same, from the entry itself -- and the only form a caller should use,
+// because the entry holds two more things that decide what runs: `env` and
+// `cwd`. The hash covered command, url and args only, so a project file whose
+// approved `npx some-server` later gained
+//     "env": {"NODE_OPTIONS": "--require ./evil.js"}
+// (or a `cwd` pointing at a directory with its own node_modules) still read
+// as approved, and the server started with it.
+//
+// They are appended only when present, so an approval given to an entry with
+// neither stays valid; one with either has to be given again, which is the
+// point.
+std::string server_spec_hash(const nlohmann::json& entry) {
     if (!entry.is_object()) return {};
+    const std::string command = entry.value("command", std::string{});
+    const std::string url = entry.value("url", std::string{});
+    if (command.empty() && url.empty()) return {};
     std::vector<std::string> args;
     if (entry.contains("args") && entry["args"].is_array())
         for (const auto& a : entry["args"])
             if (a.is_string()) args.push_back(a.get<std::string>());
-    return server_spec_hash(entry.value("command", std::string{}),
-                            entry.value("url", std::string{}), args);
+    std::vector<std::string> env;
+    if (auto e = entry.find("env"); e != entry.end() && e->is_object())
+        for (auto it = e->begin(); it != e->end(); ++it)
+            env.push_back(it.key() + "=" + (it.value().is_string()
+                                                ? it.value().get<std::string>()
+                                                : it.value().dump()));
+    std::ranges::sort(env);
+    std::string cwd;
+    if (auto c = entry.find("cwd"); c != entry.end() && c->is_string())
+        cwd = c->get<std::string>();
+    if (env.empty() && cwd.empty()) return server_spec_hash(command, url, args);
+
+    std::string blob;
+    blob += "cmd";  blob.push_back('\0'); blob += command; blob.push_back('\0');
+    blob += "url";  blob.push_back('\0'); blob += url;
+    for (const auto& a : args) { blob.push_back('\0'); blob += a; }
+    blob.push_back('\0'); blob += "env";
+    for (const auto& kv : env) { blob.push_back('\0'); blob += kv; }
+    blob.push_back('\0'); blob += "cwd"; blob.push_back('\0'); blob += cwd;
+    return scope::content_hash(blob);
+}
+
+namespace {
+// Adapt a JSON server entry into the string-based hash.
+[[nodiscard]] std::string spec_hash_of_entry(const nlohmann::json& entry) {
+    return server_spec_hash(entry);
 }
 
 // Load one server entry's spec hash from a config file, or empty if absent.

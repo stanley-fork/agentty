@@ -356,6 +356,7 @@ If your machine blocks everything xibe could build a sandbox from, `--sandbox au
 
 Ubuntu 23.10 and later don't let a program create user namespaces unless an AppArmor profile says it may. xibe still sandboxes commands there, with less: the startup line reads `other processes: visible (no user namespaces)`. Commands stay inside the project folder, secrets stay masked and the network still goes through the proxy. What's missing:
 
+- the network wall is one port wide rather than a proxy nothing can skip: a command that ignores the proxy settings can reach that one port number on other machines, so **Allowed hosts** is not a hard limit here
 - `/tmp` is the machine's own, not a fresh one per command
 - a command can't listen on a port, so a dev server or a test that starts one fails
 - unix sockets work only inside the project folder, or not at all on older kernels (Python's `multiprocessing` then needs the `fork` start method)

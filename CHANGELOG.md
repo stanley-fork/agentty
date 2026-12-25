@@ -52,6 +52,24 @@ All notable changes to xibe (called agentty up to 0.9.77). Versions follow [SemV
   22.21 and later are now told to use the proxy. `os.networkInterfaces()`
   no longer throws either, which stopped dev servers such as Vite while
   they printed their address.
+- **Killing xibe takes its sandboxed commands with it.** A command, a
+  background job or an MCP server kept running after xibe was killed or
+  crashed, with nothing left to stop it. Each one now notices that xibe is
+  gone and ends within a fraction of a second.
+- **An approved MCP server is asked about again when its `env` or `cwd`
+  changes.** The approval covered the command and its arguments only, so
+  a project file could later add `NODE_OPTIONS=--require ./evil.js` to a
+  server you had approved and it would start that way. Servers with
+  neither setting keep their approval.
+- **The sandbox proxy refuses this machine's own addresses.** It refused
+  private ranges, but a machine with a public IPv6 address (most, on an
+  IPv6 network) could be reached at that address, along with every local
+  service listening on all interfaces. NAT64-wrapped private addresses
+  are refused too.
+- **Without user namespaces the network wall is reported as partial.** It
+  was shown as strong. There, a command that ignores the proxy can reach
+  one port number on any machine, so an allowed-hosts list is not a hard
+  limit; the Sandbox pane, the startup line and the model now say so.
 - **A site that never answers no longer hangs a sandboxed command.** One
   stalled connection (`curl https://example.com:81`) held up every other
   download in the same command, and the command then outlived its own

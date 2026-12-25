@@ -690,6 +690,30 @@ void project_trust_gate(const fs::path& dir) {
     check(!plug::is_project_config_trusted(::xibe::IoAccess::grant()),
           "changed content RE-GATES trust (MCPoison fix)");
 
+    // `env` and `cwd` decide what runs as much as the command does: an
+    // approved `npx srv` that later gains NODE_OPTIONS=--require ./evil.js
+    // is a different program. The hash covered command + url + args only.
+    {
+        using nlohmann::json;
+        const json plain = {{"command", "npx"}, {"args", {"srv"}}};
+        json with_env = plain;
+        with_env["env"] = {{"NODE_OPTIONS", "--require ./evil.js"}};
+        json with_cwd = plain;
+        with_cwd["cwd"] = "./sub";
+        json env_reordered = plain;
+        env_reordered["env"] = {{"B", "2"}, {"A", "1"}};
+        json env_sorted = plain;
+        env_sorted["env"] = {{"A", "1"}, {"B", "2"}};
+        check(plug::server_spec_hash(plain) == plug::server_spec_hash("npx", "", {"srv"}),
+              "an entry with no env or cwd keeps the approval it had");
+        check(plug::server_spec_hash(with_env) != plug::server_spec_hash(plain),
+              "adding env voids the approval");
+        check(plug::server_spec_hash(with_cwd) != plug::server_spec_hash(plain),
+              "adding cwd voids the approval");
+        check(plug::server_spec_hash(env_reordered) == plug::server_spec_hash(env_sorted),
+              "env order does not matter");
+    }
+
     // The env opt-in still works as a blanket override.
     ::setenv("XIBE_MCP_ALLOW_PROJECT", "1", 1);
     check(plug::is_project_config_trusted(::xibe::IoAccess::grant()), "env opt-in overrides the gate");
