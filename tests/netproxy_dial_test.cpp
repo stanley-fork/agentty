@@ -195,9 +195,23 @@ TEST_CASE("netproxy: an upload larger than one buffer arrives whole, and its ans
     REQUIRE(proxy.start(front.fd));
     const int c = connect_loopback(front.port);
     send_connect(c, sink.port);
-    CHECK(first_line(c, 5s) == "HTTP/1.1 200 Connection established");
-    // the blank line that ends the proxy's reply
-    { char crlf[2]; (void)!::read(c, crlf, 2); }
+    // The whole reply, to its blank line: what follows on this socket is the
+    // upstream's. (One read usually carries all of it, so a second blocking
+    // read for the blank line waited forever.)
+    {
+        std::string head;
+        const auto until = std::chrono::steady_clock::now() + 5s;
+        while (head.find("\r\n\r\n") == std::string::npos
+               && std::chrono::steady_clock::now() < until) {
+            pollfd p{c, POLLIN, 0};
+            if (::poll(&p, 1, 200) <= 0) continue;
+            char b[64];
+            const ssize_t n = ::read(c, b, sizeof b);
+            if (n <= 0) break;
+            head.append(b, static_cast<std::size_t>(n));
+        }
+        CHECK(head == "HTTP/1.1 200 Connection established\r\n\r\n");
+    }
 
     constexpr std::size_t kTotal = 3 * 1024 * 1024;
     const std::string chunk(64 * 1024, 'x');
