@@ -325,6 +325,17 @@ TEST_CASE("bg card: a command left running isn't shown as done") {
           == maya::AgentEventStatus::Done);
 }
 
+TEST_CASE("bg card: a command that printed more than its glance says where the rest is") {
+    std::string log;
+    for (int i = 1; i <= 12; ++i) log += "step " + std::to_string(i) + "\n";
+    const auto many = draw({user(bg::format_notice("proc-1", "make", 0, 900, log))});
+    INFO(many);
+    CHECK(has(many, "step 12"));
+    CHECK_FALSE(has(many, "step 8"));
+    CHECK(has(many, "all output \xc2\xb7 ^O to read"));
+    CHECK_FALSE(has(draw({user(bg::format_notice("proc-1", "make", 0, 900, "one\ntwo\n"))}), "^O"));
+}
+
 TEST_CASE("bg card: where it went never ends in half a key") {
     const std::string line = "Started in the background as sa-2af20 \xc2\xb7 ^D to go inside";
     CHECK(ui::departure_in(line, 80) == line);

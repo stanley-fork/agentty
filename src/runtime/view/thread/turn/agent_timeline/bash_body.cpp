@@ -10,9 +10,11 @@
 
 #include "tool_body_common.hpp"
 
+#include <algorithm>
 #include <string>
 #include <utility>
 
+#include "xibe/runtime/view/look.hpp"
 #include "xibe/runtime/view/palette.hpp"
 #include "xibe/runtime/view/thread/turn/agent_timeline/background_card.hpp"
 #include "xibe/runtime/view/thread/turn/agent_timeline/tool_args.hpp"
@@ -45,6 +47,9 @@ bool bash_body(const ToolUse& tc, maya::ToolBodyPreview::Config& out) {
         };
         if (tc.name.value == kBackgroundJob) {
             terminal_output(tc.output(), tc.is_failed() && !tc.args.value("stopped", false));
+            // You weren't watching this one: say there is more than the glance.
+            if (std::ranges::count(out.text, '\n') >= out.bash_tail)
+                out.footer = std::string{mark::more} + " all output" + mark::sep + "^O to read";
             return true;
         }
         if (went_to_background(tc)) {
