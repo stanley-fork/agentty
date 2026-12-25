@@ -178,6 +178,53 @@ TEST_CASE("bg card: an agent you stopped says stopped, with its last steps right
     check_no_model_text(f);
 }
 
+TEST_CASE("bg card: an agent whose model call failed gives the whole reason") {
+    const std::string text =
+        "[background] subagent sa-1 (coder: Fix the login test) ended without finishing after 3s.\n\n"
+        "Subagent report (coder, 1 turn):\noutcome: partial (provider error)\nsession_id: sa-1\n\n"
+        "[subagent failed: HTTP 400: This model's maximum context length is 8192 tokens.]\n\n"
+        "Last steps:\n  \xe2\x9c\x93 grep  reload";
+    const auto f = draw({user(text)}, 110);
+    INFO(f);
+    CHECK(has(f, "Agent failed"));
+    CHECK(has(f, "This model's maximum context length is 8192 tokens."));   // the header cut it
+    CHECK(has(f, "grep"));
+    check_no_model_text(f);
+}
+
+TEST_CASE("bg card: a report ABOUT an error is shown, not mistaken for one") {
+    // Its own words "could not finish" make the run failed; "429" and
+    // "cancelled" in them are its subject.
+    const std::string text =
+        "[background] subagent sa-1 (explorer: Study the retries) ended without finishing after 9s.\n\n"
+        "Subagent report (explorer, 3 turns, 5 tools):\noutcome: partial (it reports the task incomplete)\n"
+        "session_id: sa-1\n\nHTTP 429 is retried twice, then the call is cancelled. I could not check 529.";
+    const auto f = draw({user(text)}, 110);
+    INFO(f);
+    CHECK(has(f, "HTTP 429 is retried twice"));
+    CHECK_FALSE(has(f, "overloaded"));
+    CHECK_FALSE(has(f, "Stopped before"));
+    CHECK(has(f, "3 turns  \xc2\xb7  5 tools"));
+}
+
+TEST_CASE("bg card: several reports at once get a shorter glance each") {
+    const auto report = [](const char* id, int lines) {
+        std::string s = std::string{"[background] subagent "} + id + " (explorer: Look at " + id
+            + ") finished after 9s.\n\nSubagent report (explorer, 3 turns):\noutcome: complete\nsession_id: "
+            + id + "\n\n";
+        for (int i = 1; i <= lines; ++i) s += std::string{"- "} + id + " point " + std::to_string(i) + "\n";
+        return s;
+    };
+    const auto one = draw({user(report("sa-1", 30))}, 100);
+    CHECK(has(one, "sa-1 point 12"));
+    const auto two = draw({user(report("sa-1", 30) + "\n\n" + report("sa-2", 30))}, 100);
+    INFO(two);
+    CHECK(has(two, "sa-1 point 3"));
+    CHECK(has(two, "sa-2 point 3"));
+    CHECK_FALSE(has(two, "sa-1 point 12"));
+    CHECK(has(two, "^O to read"));
+}
+
 TEST_CASE("bg card: several at once each say what they are, in every shape and width") {
     const std::string text = bg::format_notice("proc-1", "npm test", 0, 3000, "12 passed\n") + "\n\n"
                            + bg::format_notice("proc-2", "make lint", 2, 65000, "bad.cpp:3: error: x\n") + "\n\n"
@@ -185,7 +232,7 @@ TEST_CASE("bg card: several at once each say what they are, in every shape and w
                              "Subagent report (explorer, 4 turns):\noutcome: complete\nsession_id: sa-1\n\nFound it.";
     const auto p = bgn::parse_message(text);
     REQUIRE(p.notices.size() == 3);
-    CHECK(ui::background_label(p.notices) == "Background work finished");
+    CHECK(ui::background_label(p.notices) == "Background work finished, 1 failed");
     CHECK(ui::background_label({p.notices[0], p.notices[1]}) == "2 commands finished, 1 failed");
     for (std::uint8_t shape = 0; shape < maya::look::kShapeCount; ++shape) {
         const maya::look::ShapeScope in_shape{shape};

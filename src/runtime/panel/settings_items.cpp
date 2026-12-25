@@ -228,6 +228,20 @@ std::vector<Item> general(const Model& m) {
         i.control = Item::Control::Cycle;
         out.push_back(std::move(i));
     }
+    {
+        const auto& v = m.d.persisted.background_alert;
+        const bool bell = v == "bell" || (v == "auto" && m.env.alert == terminal_alert::Dialect::Bell);
+        Item i;
+        i.primary   = "Background alerts";
+        i.secondary = v == "off" ? "off \xc2\xb7 nothing outside xibe says background work ended"
+                    : v == "bell" ? "bell \xc2\xb7 rings when background work ends and you're in another window"
+                    : bell ? "auto (bell) \xc2\xb7 when background work ends and you're in another window"
+                           : "auto (desktop) \xc2\xb7 notifies when background work ends and you're in another window";
+        i.hint   = "Enter: next";
+        i.action = Action::CycleBackgroundAlert;
+        i.control = Item::Control::Cycle;
+        out.push_back(std::move(i));
+    }
     // Appearance. A pane, not rows: it is grouped and has its own theme
     // browser, neither of which this flat list can hold. The row shows the
     // theme in use so the commonest reason to open it is answered without

@@ -1094,12 +1094,14 @@ static std::string tool_timeline_detail_base(const ToolUse& tc) {
             if (went_to_background(tc)) return detail;
             if (auto p = out.find("report ("); p != std::string::npos) {
                 if (auto end = out.find(')', p); end != std::string::npos) {
-                    // "(type, N turns)" — keep only the "N turns" half; the
-                    // type is already leading the detail.
-                    std::string inner{out.substr(p + 8, end - (p + 8))};
-                    if (auto comma = inner.find(", "); comma != std::string::npos)
-                        inner = inner.substr(comma + 2);
-                    detail += ui::mark::gap_sep + inner;
+                    // "(type, N turns, M tools)" — the type is already
+                    // leading the detail; the counts each get their place.
+                    std::string_view inner = out.substr(p + 8, end - (p + 8));
+                    for (auto comma = inner.find(", "); comma != std::string_view::npos;
+                         comma = inner.find(", ")) {
+                        inner.remove_prefix(comma + 2);
+                        detail += ui::mark::gap_sep + std::string{inner.substr(0, inner.find(", "))};
+                    }
                 }
             }
         }

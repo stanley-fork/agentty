@@ -116,7 +116,8 @@ Ask for something "in the background" and the agent starts a subagent that works
 
 - **You** get the `↙ BACKGROUND` card in the thread, and its row in [[Ctrl+D]] moves to Finished.
 - **The agent** gets a command's exit code and its last 20 lines, or a subagent's report. It doesn't have to keep checking.
-- **If the agent is busy**, the result goes in with its next step, and a line at the bottom tells you at once: `✗ exit 1 in the background · ^D · npm test`.
+- **If the agent is busy**, the result or the report goes in at its next step, and a line at the bottom tells you at once: `✗ exit 1 in the background · ^D · npm test`, or `✓ explorer finished`.
+- **If you're in another window**, your terminal tells you: a desktop notification in kitty, Ghostty, WezTerm, iTerm2, foot, Warp and urxvt, and the bell everywhere else, tmux included. **Background alerts** in [[Ctrl+K]] → Settings picks the bell always, or neither.
 - **If the agent is idle**, it starts a turn and reacts. For commands you can change that: **Background commands** in [[Ctrl+K]] → Settings can only post the result, or say nothing.
 - **Work started in another thread** reports there, when you open that thread.
 

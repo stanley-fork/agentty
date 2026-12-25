@@ -370,6 +370,10 @@ struct Settings {
     // "message" only adds the notice (the user decides), "off" drops it.
     // During a turn the notice always rides the next tool result.
     std::string          background_notify = "turn";
+    // What tells the user when background work ends while they are in another
+    // window: "auto" a desktop notification where the terminal can show one
+    // (else the bell), "bell" the bell, "off" neither.
+    std::string          background_alert = "auto";
 };
 
 template <class S>

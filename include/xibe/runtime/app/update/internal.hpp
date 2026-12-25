@@ -193,6 +193,10 @@ Cmd            submit_message(Model& m);
 // tool results go out), before the continuation's placeholder. True when
 // anything went in.
 bool           deliver_steers(Model& m);
+// Background subagents that reported while this turn ran: their notices go in
+// at the same seam, as one message, before what the user steered in (their
+// word is the last). True when anything went in.
+bool           deliver_agent_reports(Model& m);
 // Sync the settings fields that still live as SEPARATE Domain members
 // (model_id, effort, profile, smart, the active provider) into
 // `m.d.persisted`, then save the record. Use this when one of THOSE changed;

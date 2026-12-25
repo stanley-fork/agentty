@@ -1093,8 +1093,8 @@ Cmd finalize_turn(Model& m, StopReason stop_reason) {
     Cmd block_toast = Cmd::none();
 
     // Background-job notices that arrived during this turn and found no
-    // tool result to ride, and background subagent reports (which never
-    // ride one): deliver them now that the turn is over.
+    // tool result to ride, and background subagent reports it took no
+    // further step for: deliver them now that the turn is over.
     if (m.s.is_idle()
         && (!m.d.pending_bg_notices.empty() || !m.d.pending_agent_reports.empty())) {
         auto notices = std::move(m.d.pending_bg_notices);

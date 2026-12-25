@@ -125,6 +125,12 @@ TEST_CASE("settings: ←/→ step a cycle both ways and set a switch") {
     m = app::update(std::move(m), Msg{SettingsListStep{-1}}).first;
     CHECK(m.d.persisted.background_notify == "off");
 
+    focus(se::Action::CycleBackgroundAlert);
+    for (const char* want : {"bell", "off", "auto"}) {
+        m = app::update(std::move(m), Msg{SettingsListStep{1}}).first;
+        CHECK(m.d.persisted.background_alert == want);
+    }
+
     // A switch: → turns it on, again does nothing; ← turns it off.
     focus(se::Action::ToggleCommitAttribution);
     m.d.persisted.commit_attribution = false;

@@ -844,6 +844,11 @@ void mark_tool_rejected(Model& m, const ToolCallId& id,
 // prompt is always *about* a specific pending tool call and the resolution
 // feeds back into the tool state machine — no clean split.
 
+namespace {
+Cmd background_alert(const Model& m, const BackgroundJobDone& b);
+Cmd background_job_done(Model& m, BackgroundJobDone& b);
+}  // namespace
+
 Cmd tool_update(Model& m, msg::ToolMsg tm) {
     using maya::overload;
 
@@ -1262,70 +1267,110 @@ Cmd tool_update(Model& m, msg::ToolMsg tm) {
             return release_git_review(m);
         },
         [&](BackgroundJobDone& b) -> Cmd {
-            const auto& mode = m.d.persisted.background_notify;
-            AGT_LOG(Tool, Info, "bg_job.done", "id={} idle={} agent={}", b.id,
-                    m.s.is_idle(), b.agent);
-            if (!b.agent && mode == "off") return Cmd::none();
-            const bool user_stop = tools::bg_jobs::is_user_stop(b.notice);
-            // Who, in the user's words: the agent's type, the command's name.
-            const auto who = [&]() -> std::string {
-                if (const auto* a = ui::panel::agents::find(m.d.agents, b.id))
-                    return a->agent_type;
-                if (const auto* j = ui::panel::agents::find_job(m.d.jobs, b.id))
-                    return ui::panel::agents::short_name(*j, 32);
-                return b.id;
-            };
-            // Started in another thread: it waits for that thread, and the
-            // user hears where it went.
-            if (!b.conversation.empty() && b.conversation != m.d.current.id.value) {
-                std::string where = "another thread";
-                for (const auto& t : m.d.threads)
-                    if (t.id.value == b.conversation && !t.title.empty()) {
-                        where = "\u201c" + t.title + "\u201d";
-                        break;
-                    }
-                const std::string name = who();
-                m.d.parked_agent_reports[b.conversation].push_back(std::move(b.notice));
-                // The user stopped it: they know, only the thread doesn't.
-                if (user_stop) return set_status_toast(m, "Stopped " + name, std::chrono::seconds{3});
-                return set_status_toast(m, std::string{ui::mark::diamond} + " " + name
-                    + " finished \xc2\xb7 its report is waiting in " + where,
-                    std::chrono::seconds{6});
-            }
-            // A subagent's report is the work the model asked for, not a
-            // process exit: "off" silences exits, but a report still lands
-            // in the thread (without starting a turn).
-            if (b.agent) {
-                if (!m.s.is_idle()) {
-                    m.d.pending_agent_reports.push_back(std::move(b.notice));
-                    return Cmd::none();
-                }
-                return deliver_bg_notices_idle(m, {std::move(b.notice)});
-            }
-            // A turn is in flight: never interrupt it. The notice rides the
-            // next tool result, or goes out when the turn ends.
-            if (!m.s.is_idle()) {
-                // The model hears later; the user can hear now.
-                const std::string name = who();
-                m.d.pending_bg_notices.push_back(std::move(b.notice));
-                if (user_stop) return set_status_toast(m, "Stopped " + name, std::chrono::seconds{3});
-                // The outcome first: the bar cuts from the right, and the
-                // card with the output follows at the agent's next step.
-                if (b.code.value_or(0) != 0)
-                    return set_status_toast(m, std::string{ui::mark::fail} + " exit "
-                        + std::to_string(*b.code) + " in the background \xc2\xb7 ^D \xc2\xb7 " + name,
-                        std::chrono::seconds{8});
-                return set_status_toast(m, std::string{ui::mark::ok} + " finished in the background \xc2\xb7 " + name,
-                                        std::chrono::seconds{5});
-            }
-            Cmd said = Cmd::none();
-            if (user_stop)
-                said = set_status_toast(m, "Stopped " + who(), std::chrono::seconds{3});
-            Cmd posted = deliver_bg_notices_idle(m, {std::move(b.notice)});
-            return Cmd::batch(std::move(posted), std::move(said));
+            Cmd alert = background_alert(m, b);
+            return Cmd::batch(background_job_done(m, b), std::move(alert));
         },
     }, tm);
 }
+
+namespace {
+
+// In another window: the terminal says it. What ended and whether it worked,
+// as the card's strip will.
+Cmd background_alert(const Model& m, const BackgroundJobDone& b) {
+    const auto& how = m.d.persisted.background_alert;
+    if (m.ui.terminal_focused || how == "off") return Cmd::none();
+    if (!b.agent && m.d.persisted.background_notify == "off") return Cmd::none();
+    const auto notices = tools::bg_notice::parse_message(b.notice).notices;
+    // Stopped on purpose is not news.
+    if (!notices.empty() && notices[0].end == tools::bg_notice::Notice::End::Stopped) return Cmd::none();
+    std::string what = b.agent ? "Agent finished" : "Command finished";
+    if (!notices.empty()) {
+        what = ui::background_label(notices);
+        if (!notices[0].what.empty()) what += ": " + notices[0].what;
+    }
+    return cmd::emit_host_sequence(terminal_alert::sequence(
+        how == "bell" ? terminal_alert::Dialect::Bell : m.env.alert, "xibe", what));
+}
+
+Cmd background_job_done(Model& m, BackgroundJobDone& b) {
+    const auto& mode = m.d.persisted.background_notify;
+    AGT_LOG(Tool, Info, "bg_job.done", "id={} idle={} agent={}", b.id,
+            m.s.is_idle(), b.agent);
+    if (!b.agent && mode == "off") return Cmd::none();
+    const bool user_stop = tools::bg_jobs::is_user_stop(b.notice);
+    // Who, in the user's words: the agent's type, the command's name.
+    const auto who = [&]() -> std::string {
+        if (const auto* a = ui::panel::agents::find(m.d.agents, b.id))
+            return a->agent_type;
+        if (const auto* j = ui::panel::agents::find_job(m.d.jobs, b.id))
+            return ui::panel::agents::short_name(*j, 32);
+        return b.id;
+    };
+    // Started in another thread: it waits for that thread, and the
+    // user hears where it went.
+    if (!b.conversation.empty() && b.conversation != m.d.current.id.value) {
+        std::string where = "another thread";
+        for (const auto& t : m.d.threads)
+            if (t.id.value == b.conversation && !t.title.empty()) {
+                where = "\u201c" + t.title + "\u201d";
+                break;
+            }
+        const std::string name = who();
+        m.d.parked_agent_reports[b.conversation].push_back(std::move(b.notice));
+        // The user stopped it: they know, only the thread doesn't.
+        if (user_stop) return set_status_toast(m, "Stopped " + name, std::chrono::seconds{3});
+        return set_status_toast(m, std::string{ui::mark::diamond} + " " + name
+            + " finished \xc2\xb7 its report is waiting in " + where,
+            std::chrono::seconds{6});
+    }
+    // A subagent's report is the work the model asked for, not a
+    // process exit: "off" silences exits, but a report still lands
+    // in the thread (without starting a turn).
+    if (b.agent) {
+        if (!m.s.is_idle()) {
+            using End = tools::bg_notice::Notice::End;
+            const std::string name = who();
+            const auto parsed = tools::bg_notice::parse_message(b.notice).notices;
+            const End end = parsed.empty() ? End::Finished : parsed[0].end;
+            m.d.pending_agent_reports.push_back(std::move(b.notice));
+            // As for a command: the card comes at the next step, the
+            // user hears now.
+            if (end == End::Stopped)
+                return set_status_toast(m, "Stopped " + name, std::chrono::seconds{3});
+            if (end == End::Failed)
+                return set_status_toast(m, std::string{ui::mark::fail} + " " + name
+                    + " failed in the background \xc2\xb7 ^D", std::chrono::seconds{8});
+            return set_status_toast(m, std::string{ui::mark::ok} + " " + name
+                + " finished \xc2\xb7 its report goes in at the next step",
+                std::chrono::seconds{5});
+        }
+        return deliver_bg_notices_idle(m, {std::move(b.notice)});
+    }
+    // A turn is in flight: never interrupt it. The notice rides the
+    // next tool result, or goes out when the turn ends.
+    if (!m.s.is_idle()) {
+        // The model hears later; the user can hear now.
+        const std::string name = who();
+        m.d.pending_bg_notices.push_back(std::move(b.notice));
+        if (user_stop) return set_status_toast(m, "Stopped " + name, std::chrono::seconds{3});
+        // The outcome first: the bar cuts from the right, and the
+        // card with the output follows at the agent's next step.
+        if (b.code.value_or(0) != 0)
+            return set_status_toast(m, std::string{ui::mark::fail} + " exit "
+                + std::to_string(*b.code) + " in the background \xc2\xb7 ^D \xc2\xb7 " + name,
+                std::chrono::seconds{8});
+        return set_status_toast(m, std::string{ui::mark::ok} + " finished in the background \xc2\xb7 " + name,
+                                std::chrono::seconds{5});
+    }
+    Cmd said = Cmd::none();
+    if (user_stop)
+        said = set_status_toast(m, "Stopped " + who(), std::chrono::seconds{3});
+    Cmd posted = deliver_bg_notices_idle(m, {std::move(b.notice)});
+    return Cmd::batch(std::move(posted), std::move(said));
+}
+
+}  // namespace
 
 Cmd deliver_bg_notices_idle(Model& m, std::vector<std::string> notices) {
     if (notices.empty()) return Cmd::none();

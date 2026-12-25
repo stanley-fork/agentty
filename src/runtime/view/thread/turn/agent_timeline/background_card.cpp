@@ -20,6 +20,9 @@ std::vector<ToolUse> background_cards(const std::vector<Notice>& notices, std::s
                                       std::string_view when) {
     std::vector<ToolUse> out;
     out.reserve(notices.size());
+    // Several reports at once: a shorter glance at each, so the newest
+    // doesn't push the first off the screen before it was seen.
+    const auto agents = std::ranges::count(notices, true, &Notice::agent);
     for (const auto& n : notices) {
         ToolUse tc;
         tc.id = ToolCallId{std::string{owner} + "#bg" + std::to_string(out.size())};
@@ -28,6 +31,7 @@ std::vector<ToolUse> background_cards(const std::vector<Notice>& notices, std::s
             tc.name = ToolName{"task"};
             tc.args = nlohmann::json{{"agent_type", n.type}, {"display_description", n.what},
                                      {"reported", true}, {"stopped", stopped}};
+            if (agents > 1) tc.args["glance"] = true;
         } else {
             tc.name = ToolName{std::string{kBackgroundJob}};
             tc.args = nlohmann::json{{"command", n.what}, {"stopped", stopped}};
@@ -76,14 +80,13 @@ std::string background_label(const std::vector<Notice>& notices) {
     std::size_t agents = 0, failed = 0, stopped = 0;
     for (const auto& n : notices) {
         agents  += n.agent;
-        failed  += !n.agent && n.end == Notice::End::Failed;
-        stopped += !n.agent && n.end == Notice::End::Stopped;
+        failed  += n.end == Notice::End::Failed;
+        stopped += n.end == Notice::End::Stopped;
     }
     const std::size_t n = notices.size(), jobs = n - agents;
-    if (jobs == 0) return std::to_string(n) + " agents finished";
-    if (agents > 0) return "Background work finished";
     if (n == 1) return failed ? "Command failed" : stopped ? "Command stopped" : "Command finished";
-    std::string out = std::to_string(n) + " commands finished";
+    std::string out = agents > 0 && jobs > 0 ? std::string{"Background work finished"}
+                    : std::to_string(n) + (jobs == 0 ? " agents finished" : " commands finished");
     if (failed > 0)  out += ", " + std::to_string(failed) + " failed";
     if (stopped > 0) out += ", " + std::to_string(stopped) + " stopped";
     return out;

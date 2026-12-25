@@ -650,6 +650,19 @@ TEST_CASE("settings: a malformed max_skills is ignored, not read as zero") {
     }
 }
 
+TEST_CASE("settings round-trip: background_alert survives a reload; junk reads as default") {
+    TmpHome home{"bg-alert"};
+    xibe::store::Settings s;
+    REQUIRE(s.background_alert == "auto");
+    for (const char* v : {"bell", "off", "auto"}) {
+        s.background_alert = v;
+        CHECK(save_and_reload(s).background_alert == v);
+    }
+    const auto io = ::xibe::IoAccess::grant();
+    { std::ofstream f(home.dir / "settings.json"); f << R"({"background_alert":"siren"})"; }
+    CHECK(persistence::load_settings(io).background_alert == "auto");
+}
+
 TEST_CASE("settings round-trip: background_notify survives a reload; junk reads as default") {
     TmpHome home{"bg-notify"};
     xibe::store::Settings s;

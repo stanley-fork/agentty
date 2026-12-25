@@ -113,6 +113,22 @@ Message user_message_from(const Model& m, ComposerState::QueuedMessage drained) 
     return user;
 }
 
+bool deliver_agent_reports(Model& m) {
+    auto& reports = m.d.pending_agent_reports;
+    if (reports.empty()) return false;
+    Message note;
+    note.role    = Role::User;
+    note.steered = true;   // mid-turn: opens no turn, routes nothing
+    for (auto& r : reports) {
+        if (!note.text.empty()) note.text += "\n\n";
+        note.text += r;
+    }
+    AGT_LOG(Ui, Info, "bg_job.reports", "delivered={} mid-turn", reports.size());
+    reports.clear();
+    m.d.current.messages.push_back(std::move(note));
+    return true;
+}
+
 bool deliver_steers(Model& m) {
     auto& q = m.ui.composer.queued;
     if (std::ranges::none_of(q, &ComposerState::QueuedMessage::steer)) return false;

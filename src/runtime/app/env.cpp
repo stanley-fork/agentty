@@ -108,6 +108,10 @@ Model::Env read_launch_env(Io io) noexcept {
     // `remote`, because the question there is "does OSC 52 ride an SSH pty",
     // not "are frames slow" — they were always two separate checks.
     e.ssh                 = set("SSH_CONNECTION") || set("SSH_TTY");
+    e.alert               = terminal_alert::detect([](const char* name) -> std::string_view {
+        const char* v = std::getenv(name);
+        return v ? std::string_view{v} : std::string_view{};
+    });
     e.no_reveal_glide     = flag("XIBE_NO_REVEAL_GLIDE");
     e.synchronized_output = maya::ansi::env_supports_synchronized_output();
     e.frozen_collapse     = truthy("XIBE_FROZEN_COLLAPSE");

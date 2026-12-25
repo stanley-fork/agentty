@@ -54,6 +54,26 @@ namespace {
                        : "Background commands: a finished one starts a turn");
     return Cmd::batch(std::move(save), std::move(toast));
 }
+
+// Background alerts: auto -> bell -> off, wrapping. Turning it to one that
+// makes a signal makes it once, so the user knows what to expect.
+[[nodiscard]] Cmd step_background_alert(Model& m, bool back) {
+    auto& v = m.d.persisted.background_alert;
+    const int at = v == "bell" ? 1 : v == "off" ? 2 : 0;
+    static constexpr const char* kOrder[] = {"auto", "bell", "off"};
+    v = kOrder[(at + (back ? 2 : 1)) % 3];
+    Cmd sample = Cmd::none();
+    if (v != "off")
+        sample = cmd::emit_host_sequence(terminal_alert::sequence(
+            v == "bell" ? terminal_alert::Dialect::Bell : m.env.alert,
+            "xibe", "Background work that ends says so like this."));
+    auto save = save_record(m);
+    auto toast = set_status_toast(m,
+        v == "off"    ? "Background alerts: off"
+      : v == "bell"   ? "Background alerts: the bell, when you're in another window"
+                      : "Background alerts: a notification, when you're in another window");
+    return Cmd::batch(std::move(save), std::move(sample), std::move(toast));
+}
 } // namespace
 
 
@@ -366,6 +386,8 @@ Cmd settings_list_update(Model& m, msg::SettingsListMsg sm) {
                 }
                 case se::Action::CycleBackgroundNotify:
                     return step_background_notify(m, /*back=*/false);
+                case se::Action::CycleBackgroundAlert:
+                    return step_background_alert(m, /*back=*/false);
                 // (There is deliberately NO Activate-arm for plugin removal.
                 // Removal is `d` → SettingsListRemove, which is TWO-step —
                 // arm, then confirm. An Enter-fired remove here would be a
@@ -489,6 +511,7 @@ Cmd settings_list_update(Model& m, msg::SettingsListMsg sm) {
                 case se::Action::CycleToolLoading: return reenter(m, Msg{CycleToolLoading{true}});
                 case se::Action::CycleToolProfile: return reenter(m, Msg{CycleToolProfile{true}});
                 case se::Action::CycleBackgroundNotify: return step_background_notify(m, true);
+                case se::Action::CycleBackgroundAlert:  return step_background_alert(m, true);
                 default:
                     // A two-way choice: back and on are the same step.
                     return reenter(m, Msg{SettingsListActivate{}});

@@ -4,6 +4,12 @@ All notable changes to xibe (called agentty up to 0.9.77). Versions follow [SemV
 
 ## [Unreleased]
 
+### Added
+- **Your terminal tells you when background work ends while you're in
+  another window.** A desktop notification in kitty, Ghostty, WezTerm,
+  iTerm2, foot, Warp and urxvt, and the bell anywhere else, tmux included.
+  Settings → **Background alerts** picks the bell always, or neither.
+
 ### Changed
 - **Ubuntu gets the full sandbox from the `.deb`.** Ubuntu 23.10 and later
   refuse user namespaces to a program with no AppArmor profile allowing
@@ -20,6 +26,17 @@ All notable changes to xibe (called agentty up to 0.9.77). Versions follow [SemV
   is done.
 
 ### Fixed
+- **A background subagent that finishes while the agent is busy is read at
+  its next step.** Its report used to wait until the whole turn was over:
+  on a long turn the agent worked on without the answer it had asked for,
+  and you saw no card and no word that it was done. The card now appears
+  where the agent reads it, and the bottom line says so at once.
+- **A failed subagent's card gives the whole reason**, not the first forty
+  characters of it, and a report that is *about* an overloaded provider or
+  a cancelled request is shown instead of being mistaken for one.
+- **Several background reports that arrive together each take less room**,
+  so the last doesn't push the first off the screen. A subagent's card also
+  says how many tools it used, and "3 agents finished" says how many failed.
 - **Without user namespaces, a sandboxed command could reach the desktop's
   own daemons.** On such a host (Ubuntu's default) the sandbox is built
   from landlock, which until recently did not see a connection to a unix

@@ -56,6 +56,7 @@ enum class Action : std::uint8_t {
     CycleToolLoading,   // General: MCP tool loading auto / all / on demand (#98)
     CycleToolProfile,   // General: tool profile auto / core / lean / full
     CycleBackgroundNotify,   // General: a finished job starts a turn / posts a note / says nothing
+    CycleBackgroundAlert,    // General: tell the user in another window: desktop / bell / off
     // (No RemovePlugin: removal is the two-step `d` → SettingsListRemove
     // flow, never an Enter action — a one-press destructive Enter and a
     // two-step d coexisting was a trap. See the reducer's Activate arm.)

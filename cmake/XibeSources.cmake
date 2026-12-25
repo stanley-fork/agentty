@@ -240,6 +240,7 @@ set(XIBE_RUNTIME_NOMAIN_SOURCES
     src/runtime/app/init.cpp
     src/runtime/app/loop_timing.cpp
     src/runtime/app/env.cpp
+    src/runtime/terminal_alert.cpp
     src/runtime/app/cmd_factory.cpp
     src/runtime/app/cmd_code_block_run.cpp
     src/runtime/app/cmd_composer_editor.cpp

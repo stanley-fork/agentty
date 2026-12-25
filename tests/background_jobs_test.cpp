@@ -22,6 +22,7 @@
 #include "xibe/tool/bg_jobs.hpp"
 #include "xibe/tool/bg_job_log.hpp"
 #include <filesystem>
+#include "agtest_fx.hpp"
 #include "xibe/tool/registry.hpp"
 #include "xibe/tool/tool.hpp"
 
@@ -213,6 +214,70 @@ TEST_CASE("bg reducer: a job started in another thread reports there, not here")
     // "off" parks nothing either.
     auto off = send(idle_model("off"), Msg{BackgroundJobDone{"proc-1", kNotice, false, "t-other"}});
     CHECK(off.d.parked_agent_reports.empty());
+}
+
+TEST_CASE("bg reducer: a subagent that reports mid-turn is read at the next step") {
+    // It waited for the turn to end. On a long turn the agent worked on for
+    // an hour without the report it had asked for, and the user saw no card
+    // and heard nothing.
+    install_stub_deps();
+    const std::string report =
+        "[background] subagent sa-1 (explorer: Map it) finished after 9s.\n\n"
+        "Subagent report (explorer, 3 turns):\noutcome: complete\nsession_id: sa-1\n\nTwo entry points.";
+    auto m = idle_model("turn");
+    ToolUse rd;
+    rd.id     = ToolCallId{"r1"};
+    rd.name   = ToolName{"read"};
+    rd.args   = nlohmann::json{{"path", "a.cpp"}};
+    rd.status = ToolUse::Running{std::chrono::steady_clock::now()};
+    m.d.current.messages.back().tool_calls.push_back(std::move(rd));
+    m.s.phase = phase::ExecutingTool{phase::Active{}};
+    m.ui.composer.queued.push_back({"and check the tests", {}});
+    m.ui.composer.queued.back().steer = true;
+
+    m = send(std::move(m), Msg{BackgroundJobDone{"sa-1", report, true, "t-bg"}});
+    CHECK_FALSE(any_user_has(m, "Two entry points"));   // a running tool is never cut short
+    CHECK_MESSAGE(m.s.status.find("finished") != std::string::npos, m.s.status);
+
+    m = send(std::move(m), Msg{ToolExecOutput{ToolCallId{"r1"}, std::string{"int a;"}}});
+    CHECK(m.d.pending_agent_reports.empty());
+    const auto& msgs = m.d.current.messages;
+    REQUIRE(msgs.size() == 5);
+    CHECK(msgs[2].text == report);
+    CHECK_FALSE(msgs[2].opens_turn());
+    CHECK_MESSAGE(msgs[3].text == "and check the tests", "the user's own word comes last");
+    CHECK(msgs[4].role == Role::Assistant);
+    CHECK(m.s.is_streaming());
+}
+
+TEST_CASE("bg reducer: work that ends while you're in another window rings the terminal") {
+    install_stub_deps();
+    const auto alert = [](Model m, Msg msg) -> std::string {
+        auto [next, cmd] = app::update(std::move(m), std::move(msg));
+        const auto* e = agtest::fx::find<maya::EmitHostSequence>(cmd);
+        return e ? e->sequence : std::string{};
+    };
+    const Msg done{BackgroundJobDone{"proc-1", kNotice, false, "t-bg"}};
+    auto away = [&](const char* how) {
+        auto m = idle_model("message");
+        m.ui.terminal_focused = false;
+        m.d.persisted.background_alert = how;
+        m.env.alert = terminal_alert::Dialect::Osc777;
+        return m;
+    };
+    CHECK(alert(away("auto"), done) == "\x1b]777;notify;xibe;Command finished: make\x1b\\");
+    CHECK(alert(away("bell"), done) == "\a");
+    CHECK(alert(away("off"), done).empty());
+    // Looking at it: the card and the status line are enough.
+    auto here = away("auto");
+    here.ui.terminal_focused = true;
+    CHECK(alert(std::move(here), done).empty());
+    // You stopped it: not news. Silent commands stay silent.
+    CHECK(alert(away("auto"), Msg{BackgroundJobDone{
+                    "proc-1", bg::format_stopped("proc-1", "make"), false, "t-bg"}}).empty());
+    auto quiet = away("auto");
+    quiet.d.persisted.background_notify = "off";
+    CHECK(alert(std::move(quiet), done).empty());
 }
 
 TEST_CASE("bg reducer: a notice held for a turn stays with its thread when another is opened") {

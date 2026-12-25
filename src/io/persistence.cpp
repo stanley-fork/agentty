@@ -3555,6 +3555,10 @@ store::Settings load_settings_from_disk() {
             const auto v = it->get<std::string>();
             if (v == "turn" || v == "message" || v == "off") s.background_notify = v;
         }
+        if (const auto it = j.find("background_alert"); it != j.end() && it->is_string()) {
+            const auto v = it->get<std::string>();
+            if (v == "auto" || v == "bell" || v == "off") s.background_alert = v;
+        }
         if (j.contains("tool_loading") && j["tool_loading"].is_string())
             s.tool_loading = j["tool_loading"].get<std::string>();
         if (j.contains("tool_profile") && j["tool_profile"].is_string())
@@ -3950,8 +3954,8 @@ namespace {
 //
 // tests/settings_roundtrip_test.cpp checks that the writer emits nothing
 // outside this list, so a new setting can't silently become "unknown".
-constexpr std::array<std::string_view, 38> kSettingsKeys{
-    "always_allow_tools", "auto_compact", "auto_title", "background_notify", "commit_attribution",
+constexpr std::array<std::string_view, 39> kSettingsKeys{
+    "always_allow_tools", "auto_compact", "auto_title", "background_alert", "background_notify", "commit_attribution",
     "compact_at", "context_overrides", "effort", "entitlements", "favorite_models",
     "keep_retrying", "learned_effort_sets", "max_skills", "model_id", "paste", "prefill",
     "probe_hosts",
@@ -4105,6 +4109,7 @@ json settings_document(const store::Settings& s) {
     if (!s.questions)         j["questions"] = false;
     // Absent means "turn" (the default).
     if (s.background_notify != "turn") j["background_notify"] = s.background_notify;
+    if (s.background_alert != "auto") j["background_alert"] = s.background_alert;
     // MCP tool loading: absent means auto.
     if (!s.tool_loading.empty() && s.tool_loading != "auto")
         j["tool_loading"] = s.tool_loading;

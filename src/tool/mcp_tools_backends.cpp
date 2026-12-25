@@ -4417,7 +4417,10 @@ public:
 
         std::ostringstream out;
         out << "Subagent report (" << type.name << ", " << turns << " turn"
-            << (turns == 1 ? "" : "s") << "):\n";
+            << (turns == 1 ? "" : "s");
+        if (stats && stats->tool_calls > 0)
+            out << ", " << stats->tool_calls << (stats->tool_calls == 1 ? " tool" : " tools");
+        out << "):\n";
         if (!type.mode_note.empty())
             out << "tools: " << type.mode_note << "\n";
         // What the parent needs before it reads a word of the report: did it

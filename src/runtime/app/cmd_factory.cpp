@@ -20,6 +20,7 @@
 #include "xibe/domain/output_budget.hpp"   // max_tokens that fits the window
 #include "xibe/domain/image_budget.hpp"    // oldest images leave a big request
 #include "xibe/domain/tool_prune.hpp"      // soft-trim clears old outputs first
+#include "xibe/tool/bg_notice.hpp"
 #include "xibe/tool/question_tool.hpp"
 #include "xibe/tool/bg_jobs.hpp"   // background_jobs_sub
 #include "xibe/tool/bg_job_log.hpp"   // log_text: a job's whole log
@@ -1721,9 +1722,10 @@ Cmd launch_stream(Model& m) {
         // by dropping the work in hand; framed, they fold it into the work.
         // Same words a subagent gets for a message sent while it works.
         // Wire-only and fixed per message, so the cached prefix holds.
+        // A background report comes in the same way and says what it is.
         auto frame_steers = [](std::vector<Message>& messages) {
             for (auto& mm : messages)
-                if (mm.steered && mm.role == Role::User)
+                if (mm.steered && mm.role == Role::User && !tools::bg_notice::is_notice(mm.text))
                     mm.text = "[Message from the user, sent while you work. Take it into "
                               "account from here on; it may change what you should do.]\n"
                             + mm.text;
@@ -3117,7 +3119,13 @@ Cmd kick_pending_tools(Model& m) {
             // earlier: a tool_use must be answered before anything else is
             // said, and cutting a running tool short to make room would
             // throw away work the user didn't ask to lose.
-            if (detail::deliver_steers(m)) cmds.push_back(detail::save_current(m));
+            //
+            // A background subagent's report takes the same way in. It used
+            // to wait for the whole turn to end: on a long one the agent
+            // worked on for an hour without what it had asked for, and the
+            // user saw no card until then.
+            const bool reported = detail::deliver_agent_reports(m);
+            if (detail::deliver_steers(m) || reported) cmds.push_back(detail::save_current(m));
             Message placeholder;
             placeholder.role = Role::Assistant;
             m.d.current.messages.push_back(std::move(placeholder));

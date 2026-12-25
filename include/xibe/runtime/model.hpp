@@ -44,6 +44,7 @@
 #include "xibe/store/store.hpp"          // store::Settings (the persisted record)
 #include "xibe/domain/auth_view.hpp"     // auth::AuthView
 #include "xibe/runtime/library.hpp"      // Library: what is installed on disk
+#include "xibe/runtime/terminal_alert.hpp"   // Env::alert
 #include "xibe/rag/embed_backend.hpp"    // Env::embed_defaults
 #include "xibe/io/clipboard.hpp"         // ClipboardWalk
 #include "xibe/tool/agent_jobs.hpp"      // Domain::agents (#156)
@@ -450,9 +451,9 @@ struct Model {
         // (update/tool.cpp); if the turn ends with none, finalize_turn sends
         // them as a queued message. Not persisted.
         std::vector<std::string>         pending_bg_notices;
-        // Background subagent reports that arrived mid-turn. Too long to
-        // ride a tool result: finalize_turn sends them once the turn ends.
-        // Not persisted.
+        // Background subagent reports that arrived mid-turn. They go in as a
+        // message of their own at the turn's next step (deliver_agent_reports),
+        // or when it ends if it takes none. Not persisted.
         std::vector<std::string>         pending_agent_reports;
         // Running main-turn calls Ctrl+B asked to move to the background
         // (#167), until they return. Keeps a second press from asking twice
@@ -1077,6 +1078,8 @@ struct Model {
         bool ssh                  = false;
         // XIBE_NO_REVEAL_GLIDE: force the immediate end-of-turn finish.
         bool no_reveal_glide      = false;
+        // How this terminal shows a notification (background_alert).
+        terminal_alert::Dialect alert = terminal_alert::Dialect::Bell;
         // The terminal supports synchronized output (DECSET 2026).
         bool synchronized_output  = false;
         // XIBE_FROZEN_COLLAPSE: stub off-screen bodies instead of

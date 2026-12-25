@@ -497,7 +497,7 @@ struct BackgroundJobDone {
     std::string id;
     std::string notice;
     // A background subagent's report ("sa-…"): long, so it never rides a
-    // tool result; it waits for the turn to end, then goes in on its own.
+    // tool result; it goes in as a message at the turn's next step.
     bool agent = false;
     // The thread that started it; empty: the open one.
     std::string conversation;

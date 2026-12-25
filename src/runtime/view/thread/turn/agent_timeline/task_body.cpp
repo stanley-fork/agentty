@@ -181,6 +181,7 @@ bool task_body(const ToolUse& tc, maya::ToolBodyPreview::Config& out) {
     // tight glance -- the full report is in the transcript and Ctrl+O.
     constexpr std::size_t kTaskLiveRows   = 7;
     constexpr int         kTaskReportRows = 16;   // drawn rows
+    constexpr int         kTaskGlanceRows = 7;    // …of each, when several land together
     if (tc.is_running()) {
         // The runner's status line leads every snapshot. It is shown as the
         // body's FIRST row, pinned above the scrolling feed -- not in the
@@ -274,23 +275,39 @@ bool task_body(const ToolUse& tc, maya::ToolBodyPreview::Config& out) {
     // already the header's reason, so it isn't repeated here.
     const bool reported = tc.args.is_object() && tc.args.value("reported", false);
     if (tc.is_failed() && !partial) {
+        // Only the runner's own words decide this. A report that ends "I
+        // could not finish" is failed too, and one ABOUT rate limits was
+        // replaced by "the provider was overloaded".
+        std::string_view banner = raw;
+        bool wrote = false;   // it said something of its own: show that
+        if (const auto h = raw.find("Subagent report ("); h != std::string_view::npos) {
+            const auto b = raw.find("\n\n", h);
+            banner = b == std::string_view::npos ? std::string_view{} : raw.substr(b + 2);
+            wrote  = !banner.empty() && !banner.starts_with("[subagent ");
+            if (wrote) banner = {};
+        }
+        banner = banner.substr(0, banner.find("\n\n"));
+        const auto says = [&](std::string_view s) { return banner.find(s) != std::string_view::npos; };
         std::string hint;
-        if (raw.find("overloaded") != std::string_view::npos || raw.find("529") != std::string_view::npos
-            || raw.find("rate limit") != std::string_view::npos || raw.find("429") != std::string_view::npos)
+        if (says("overloaded") || says("529") || says("rate limit") || says("429"))
             hint = "The provider was overloaded and retries ran out. Ask again in a moment.";
-        else if (raw.find("cancelled") != std::string_view::npos)
+        else if (says("cancelled"))
             // Stopped from the Background list or by the agent: the card's
             // strip says "Agent stopped", and so does this.
             hint = tc.args.is_object() && tc.args.value("stopped", false)
                  ? "Stopped before it finished." : "Cancelled before it finished.";
-        else if (raw.find("same tool call failed") != std::string_view::npos)
-            hint = "Stopped: it kept repeating a failing call. Give it a narrower task.";
-        else if (raw.find("context window full") != std::string_view::npos)
+        else if (says("same tool call") || says("same successful"))
+            hint = "Stopped: it kept repeating a call that got it nowhere. Give it a narrower task.";
+        else if (says("context window full"))
             hint = "It ran out of context. Split the task into smaller ones.";
-        else if (raw.find("[subagent failed: ") != std::string_view::npos)
-            hint = "The model call failed; the agent's work up to that point is below.";
+        else if (constexpr std::string_view kFailed = "[subagent failed: "; banner.starts_with(kFailed)) {
+            // The whole reason: the header row had room for forty letters.
+            auto reason = banner.substr(kFailed.size());
+            if (reason.ends_with(']')) reason.remove_suffix(1);
+            hint = std::string{reason};
+        }
         // A background report is all the user gets: show what it holds.
-        if (hint.empty() && !reported) return true;   // the generic failure body owns it
+        if (hint.empty() && !reported && !wrote) return true;   // the generic failure body owns it
         if (!hint.empty()) {
             std::string steps;
             if (auto p = raw.find("Last steps:\n"); p != std::string_view::npos) {
@@ -318,7 +335,8 @@ bool task_body(const ToolUse& tc, maya::ToolBodyPreview::Config& out) {
     std::string body = agent_report_markdown(raw, /*drop_steps=*/partial);
     if (body.empty()) return true;
     // A glance, cut where a paragraph ends; the rest is one key away.
-    auto [shown, more] = report_window(body, kTaskReportRows);
+    auto [shown, more] = report_window(
+        body, tc.args.is_object() && tc.args.value("glance", false) ? kTaskGlanceRows : kTaskReportRows);
     out.kind = Kind::Markdown;
     out.text = std::move(shown);
     // Indented to the prose: the markdown renderer sets its text in by two.
