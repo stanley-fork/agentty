@@ -4,6 +4,8 @@ All notable changes to xibe (called agentty up to 0.9.77). Versions follow [SemV
 
 ## [Unreleased]
 
+## [0.9.85] - 2026-12-25
+
 ### Added
 - **Your terminal tells you when background work ends while you're in
   another window.** A desktop notification in kitty, Ghostty, WezTerm,
