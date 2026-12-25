@@ -297,6 +297,20 @@ TEST_CASE("sandbox: the SHIPPED posture compiles and masks on a no-userns host")
     shipped.workspace = tmp.path.string();
     shipped.cwd = shipped.workspace;
     shipped.masked.push_back((tmp.path / ".env").string());
+    // On every landlock this posture can meet, not only the one this
+    // machine runs: Ubuntu 24.04 ships abi 4, and below 9 and 10 the syscall
+    // filter carries rules (no AF_UNIX, no datagram sockets) that a newer
+    // kernel never compiles. A test that only ran the host's abi let a
+    // policy that does not compile there through.
+    for (const std::uint32_t abi : {4u, 5u, 6u, 9u, 10u}) {
+        if (abi >= host.landlock_abi) continue;
+        auto older = host;
+        older.landlock_abi = abi;
+        const auto r = cb::describe_for_host(shipped, older);
+        CAPTURE(abi);
+        INFO(r.detail);
+        CHECK(r.ok);
+    }
     const auto rep = cb::describe_for_host(shipped, host);
     INFO(rep.detail);
     REQUIRE(rep.ok);   // compiles: no preset may be refused for being on Ubuntu
@@ -799,6 +813,23 @@ TEST_CASE("sandbox masks: a mask follows the file through a hard link and a rena
     m = masked();
     CHECK(has(m, root / "svc" / "k.txt"));
     CHECK(has(m, root / "svc" / "notes.txt"));
+
+    // Moved, directory and all, to where the sweep never looks: under a
+    // skipped directory and below its depth. A walk shaped like the sweep
+    // would call the file deleted.
+    fs::create_directories(root / "api");
+    { std::ofstream{root / "api" / ".env"} << "DEEP=1"; }
+    m = masked();
+    CHECK(has(m, root / "api" / ".env"));
+    fs::create_directories(root / "build" / "a" / "b" / "c");
+    fs::rename(root / "api", root / "build" / "a" / "b" / "c" / "api");
+    m = masked();
+    CHECK(has(m, root / "build" / "a" / "b" / "c" / "api" / ".env"));
+    // ...and it stays masked on the calls after, without being found again.
+    { std::ofstream{root / "touch.txt"} << "x"; }
+    m = masked();
+    CHECK(has(m, root / "build" / "a" / "b" / "c" / "api" / ".env"));
+    fs::remove_all(root / "build");
 
     // Deleted for real: forgotten, so the inode's next owner is not masked.
     fs::remove(root / "svc" / "k.txt");

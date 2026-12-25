@@ -27,6 +27,9 @@ int main(int argc, char** argv) {
     cfg.configured = true;
     if (argc > 3)
         cfg.syscall_mode = static_cast<decltype(cfg.syscall_mode)>(std::atoi(argv[3]));
+    // PROBE_FS_SCOPE=0|1|2 -- Toolchain, Minimal, HostReadable.
+    if (const char* s = std::getenv("PROBE_FS_SCOPE"))
+        cfg.fs_scope = static_cast<decltype(cfg.fs_scope)>(std::atoi(s));
     // PROBE_ALLOW_HOSTS=github.com,*.github.com -- the proxy's name allowlist.
     if (const char* h = std::getenv("PROBE_ALLOW_HOSTS")) {
         std::string s{h};

@@ -201,6 +201,10 @@ inline constexpr const char* kAlwaysMasked[] = {
     "/.cargo/credentials",
     "/.cargo/credentials.toml",
     "/.git-credentials",
+    // git's other credential store (`credential.helper store` writes here
+    // when XDG_CONFIG_HOME is in use). ~/.config/git is readable for the
+    // config beside it; this file is the plaintext tokens.
+    "/.config/git/credentials",
     // other agents' and CLIs' sign-ins: plaintext OAuth tokens and account ids
     "/.codex/auth.json",
     "/.claude/.credentials.json",
@@ -288,6 +292,16 @@ inline constexpr const char* kAlwaysMaskedNames[] = {
     // Terraform variable files routinely carry provider secrets, and the
     // .tfvars suffix is the convention the tooling itself documents.
     "*.tfvars",  // SUFFIX: matches prod.tfvars, not a file named ".tfvars"
+    // Terraform STATE holds every secret the providers returned, in plain
+    // text, whatever the variables file was called. Wrangler's local secrets
+    // and the PKCS#12 / Java keystore containers are the same kind of file:
+    // nothing reads them to build, and each is a credential by format.
+    "*.tfstate",
+    "*.tfstate.backup",
+    ".dev.vars",
+    "*.p12",
+    "*.pfx",
+    "*.jks",
     "*.pem",     // SUFFIX: the original one, now spelled explicitly
 };
 

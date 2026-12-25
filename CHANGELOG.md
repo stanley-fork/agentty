@@ -70,6 +70,24 @@ All notable changes to xibe (called agentty up to 0.9.77). Versions follow [SemV
   was shown as strong. There, a command that ignores the proxy can reach
   one port number on any machine, so an allowed-hosts list is not a hard
   limit; the Sandbox pane, the startup line and the model now say so.
+- **Uploads work from the sandbox.** Anything sent through the sandbox's
+  proxy faster than it could be passed on was cut off after about 128 KB:
+  `git push`, `npm publish`, a file upload with curl. A 3 MB POST now
+  arrives whole. A slow reader no longer loses its download either, or
+  stalls the others while it catches up.
+- **"Host readable" no longer lets a command talk to your system's
+  services.** With that file scope a sandboxed command could connect to
+  the session bus, the system bus and Docker's socket, since reading a
+  folder included connecting to the sockets in it. Those are now hidden,
+  and reading `/` no longer carries the right to connect.
+- **A new `.claude`, `.vscode` or `.cursor` folder made by a command is
+  reported.** Files your other tools run on their own were reported when
+  changed, and when created in a folder that already existed. One created
+  together with its folder was not.
+- **More secrets are masked.** Terraform state, `.dev.vars`, `.p12`,
+  `.pfx` and `.jks` files in the project, and git's
+  `~/.config/git/credentials`. A masked file also stays masked when its
+  folder is moved somewhere the scan does not normally look.
 - **A site that never answers no longer hangs a sandboxed command.** One
   stalled connection (`curl https://example.com:81`) held up every other
   download in the same command, and the command then outlived its own

@@ -20,6 +20,7 @@
 
 #include <chrono>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace np = xibe::tools::util::sandbox::netproxy;
@@ -158,6 +159,62 @@ TEST_CASE("netproxy: a refused connect falls through to 502, the filter to 403")
     ::close(b);
 
     proxy.stop(cap);
+    np::set_dial_filter_for_test(nullptr);
+}
+
+TEST_CASE("netproxy: an upload larger than one buffer arrives whole, and its answer comes back") {
+    // Payload was held to the 64 KiB limit meant for a request head, so a
+    // fast upload was read past it and the client declared gone. Run in the
+    // box before the fix: a 3 MB POST died after 130915 bytes, which is every
+    // `git push`. And a client that half-closes after sending (HTTP/1.0, nc)
+    // was dropped before its answer.
+    const auto& cap = agtest::cap();
+    np::set_dial_filter_for_test(&nothing_blocked);
+    Listener sink = listen_loopback(4);
+    Listener front = listen_loopback(8);
+    REQUIRE(sink.port != 0);
+    REQUIRE(front.port != 0);
+
+    // The upstream: count bytes until the sender is done, then say how many.
+    std::thread server([fd = sink.fd] {
+        const int c = ::accept(fd, nullptr, nullptr);
+        if (c < 0) return;
+        std::size_t total = 0;
+        char buf[65536];
+        for (;;) {
+            const ssize_t n = ::read(c, buf, sizeof buf);
+            if (n <= 0) break;
+            total += static_cast<std::size_t>(n);
+        }
+        const std::string reply = std::to_string(total) + "\r\n";
+        (void)!::write(c, reply.data(), reply.size());
+        ::close(c);
+    });
+
+    np::Proxy proxy;
+    REQUIRE(proxy.start(front.fd));
+    const int c = connect_loopback(front.port);
+    send_connect(c, sink.port);
+    CHECK(first_line(c, 5s) == "HTTP/1.1 200 Connection established");
+    // the blank line that ends the proxy's reply
+    { char crlf[2]; (void)!::read(c, crlf, 2); }
+
+    constexpr std::size_t kTotal = 3 * 1024 * 1024;
+    const std::string chunk(64 * 1024, 'x');
+    std::size_t sent = 0;
+    while (sent < kTotal) {
+        const ssize_t w = ::write(c, chunk.data(), chunk.size());
+        if (w <= 0) break;
+        sent += static_cast<std::size_t>(w);
+    }
+    CHECK(sent == kTotal);
+    ::shutdown(c, SHUT_WR);   // done sending; still listening
+    CHECK(first_line(c, 10s) == std::to_string(kTotal));
+
+    ::close(c);
+    server.join();
+    proxy.stop(cap);
+    ::close(sink.fd);
     np::set_dial_filter_for_test(nullptr);
 }
 

@@ -475,87 +475,133 @@ struct FileId {
 #endif
     return true;
 }
-using MaskedIds = std::map<std::string, std::vector<FileId>>;   // workspace -> sorted ids
+// One name of a masked file: which file, and where it was last seen.
+struct Tracked {
+    FileId id;
+    std::string path;
+    friend auto operator<=>(const Tracked&, const Tracked&) = default;
+};
+using MaskedIds = std::map<std::string, std::vector<Tracked>>;   // workspace -> sorted
 
 maya::snapshot<MaskedIds>& masked_ids() {
     static maya::snapshot<MaskedIds> s;
     return s;
 }
 
-// Every regular file within the sweep's reach whose id is in `want` and whose
-// name no rule matches. Mirrors sweep()'s traversal: same depth, same skips,
-// no symlinks followed.
-void sweep_ids(const std::filesystem::path& dir, int depth_left,
-               const std::vector<FileId>& want, std::vector<std::string>& out,
-               std::vector<FileId>& found) {
+// Every regular file whose id is in `want` (sorted) and whose path is not in
+// `have` (sorted) already.
+//
+// Two reaches. `shallow` mirrors sweep() exactly -- same depth, same skipped
+// directories, names a rule matches left to the name sweep -- and is what
+// looks for a second hard link. The deep one has no skips and looks for a
+// file that has gone MISSING from where it was: `mv services build/s` puts a
+// masked .env under a directory the sweep never enters, four levels down, and
+// a walk shaped like the sweep would report it deleted. It runs once per
+// disappearance, not per command, and stops at `budget` entries.
+void sweep_ids(const std::filesystem::path& dir, int depth_left, bool shallow,
+               const std::vector<FileId>& want, const std::vector<std::string>& have,
+               std::vector<Tracked>& found, std::size_t& budget) {
     std::error_code ec;
     std::filesystem::directory_iterator it{
         dir, std::filesystem::directory_options::skip_permission_denied, ec};
     if (ec) return;
-    for (const auto& entry : it) {
+    for (; !ec && it != std::filesystem::directory_iterator{} && budget > 0; it.increment(ec)) {
+        --budget;
+        const auto& entry = *it;
         std::error_code sec;
         const auto name = xibe::util::path_utf8(entry.path().filename());
         const bool link = entry.is_symlink(sec);
         if (sec || link) continue;
         if (entry.is_directory(sec) && !sec) {
-            if (depth_left > 0 && !never_walk(name))
-                sweep_ids(entry.path(), depth_left - 1, want, out, found);
+            if (depth_left > 0 && !(shallow && never_walk(name)))
+                sweep_ids(entry.path(), depth_left - 1, shallow, want, have, found, budget);
             continue;
         }
-        if (is_masked_name(name)) continue;   // the name sweep has it
+        if (shallow && is_masked_name(name)) continue;   // the name sweep has it
         FileId id;
         bool links = false;
         if (!file_id(entry.path().c_str(), id, links)) continue;
         if (!std::ranges::binary_search(want, id)) continue;
-        out.push_back(xibe::util::path_utf8(entry.path()));
-        found.push_back(id);
+        std::string p = xibe::util::path_utf8(entry.path());
+        if (std::ranges::binary_search(have, p)) continue;
+        found.push_back({id, std::move(p)});
     }
 }
 
 // Add to `paths` every other name of a file the sweep masks now or masked
 // earlier in this process.
 //
-// The extra walk stats every file, so it runs only when something calls for
-// it: a masked file with a second link, or one that is no longer where it
-// was. A workspace where neither ever happens pays one lstat per masked file.
+// What it costs when nothing is going on: one stat per masked file, and one
+// per name remembered from earlier. A walk happens only when something calls
+// for it -- a masked file with a second link, or one that is no longer where
+// it was last seen.
 void follow_masked_files(const std::filesystem::path& root, int depth,
                          std::vector<std::string>& paths) {
-    std::vector<FileId> now;
+    std::vector<Tracked> keep;
     bool linked = false;
     for (const auto& p : paths) {
         FileId id;
         bool links = false;
         if (!file_id(p.c_str(), id, links)) continue;
-        now.push_back(id);
+        keep.push_back({id, p});
         linked = linked || links;
     }
-    std::ranges::sort(now);
-    now.erase(std::unique(now.begin(), now.end()), now.end());
+    const auto has_id = [](const std::vector<Tracked>& v, const FileId& id) {
+        return std::ranges::any_of(v, [&](const Tracked& t) { return t.id == id; });
+    };
 
     const std::string key = xibe::util::path_utf8(root);
-    std::vector<FileId> before;
+    std::vector<Tracked> before;
     {
         const auto all = masked_ids().load();
         if (const auto it = all->find(key); it != all->end()) before = it->second;
     }
-    std::vector<FileId> keep = now;
-    std::vector<FileId> moved;   // masked earlier, not under a masked name now
-    std::ranges::set_difference(before, now, std::back_inserter(moved));
-    if (linked || !moved.empty()) {
-        std::vector<FileId> want = now;
-        want.insert(want.end(), moved.begin(), moved.end());
-        std::ranges::sort(want);
-        std::vector<FileId> found;
-        sweep_ids(root, depth, want, paths, found);
-        // An id no name carries any more is a deleted file. Forget it: inode
-        // numbers are reused, and the next file to get this one is innocent.
-        keep.insert(keep.end(), found.begin(), found.end());
-        std::ranges::sort(keep);
-        keep.erase(std::unique(keep.begin(), keep.end()), keep.end());
+    // Names remembered from earlier: still that file, at that path?
+    std::vector<FileId> missing;
+    for (const auto& t : before) {
+        if (std::ranges::find(paths, t.path) != paths.end()) continue;   // found by name
+        FileId id;
+        bool links = false;
+        if (file_id(t.path.c_str(), id, links) && id == t.id) {
+            paths.push_back(t.path);
+            keep.push_back(t);
+            linked = linked || links;
+        } else if (!has_id(keep, t.id)) {
+            missing.push_back(t.id);
+        }
     }
+    // An id with one name still in place is not missing, whatever happened
+    // to its other names.
+    std::erase_if(missing, [&](const FileId& id) { return has_id(keep, id); });
+
+    if (linked || !missing.empty()) {
+        std::vector<FileId> want;
+        for (const auto& t : keep) want.push_back(t.id);
+        want.insert(want.end(), missing.begin(), missing.end());
+        std::ranges::sort(want);
+        want.erase(std::unique(want.begin(), want.end()), want.end());
+        std::vector<std::string> have = paths;
+        std::ranges::sort(have);
+        std::vector<Tracked> found;
+        const bool deep = !missing.empty();
+        std::size_t budget = deep ? 200'000 : 50'000;
+        sweep_ids(root, deep ? 16 : depth, /*shallow=*/!deep, want, have, found, budget);
+        if (deep && budget == 0)
+            AGT_LOG(Tool, Warn, "sandbox.mask",
+                    "looking for a moved masked file under {} stopped at the entry limit",
+                    key);
+        for (auto& f : found) {
+            paths.push_back(f.path);
+            keep.push_back(std::move(f));
+        }
+        // An id no name carries any more is a deleted file, and is forgotten
+        // by not being kept.
+    }
+    std::ranges::sort(keep);
+    keep.erase(std::unique(keep.begin(), keep.end()), keep.end());
     if (keep == before) return;
     masked_ids().update(
-        [](const MaskedIds& old, const std::string& k, const std::vector<FileId>& v) {
+        [](const MaskedIds& old, const std::string& k, const std::vector<Tracked>& v) {
             MaskedIds next = old;
             if (v.empty()) next.erase(k);
             else next[k] = v;

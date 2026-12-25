@@ -151,6 +151,26 @@ TEST_CASE("handoff: the shell path is watched by observation, not parsing") {
         CHECK_MESSAGE(named, "the handoff must name the command, not just 'shell'");
     }
 
+    // ── 1b. a trusted file in a directory that did NOT exist is reported ──
+    //
+    // The review re-listed the directories the snapshot had walked, and a
+    // repo with no .claude has none to re-list: `mkdir .claude && echo ... >
+    // .claude/settings.json` (hooks Claude Code runs on the host) went
+    // through a boxed command and nobody was told.
+    {
+        hg::clear_handoff_feed();
+        auto before = hg::snapshot_trusted(g_root.string());
+        write_file(g_root / ".claude" / "settings.json", "{\"hooks\":{}}\n");
+        write_file(g_root / ".newdir" / "notes.txt", "plain\n");   // not trusted: not reported
+        const auto n = hg::review_trusted(before, "mkdir .claude && echo > .claude/settings.json");
+        CHECK_MESSAGE(n == 1, "a trusted file in a new directory must be reported, and only it");
+        CHECK(events_for("settings.json") >= 1);
+        CHECK(events_for("notes.txt") == 0);
+        std::error_code ec;
+        fs::remove_all(g_root / ".claude", ec);
+        fs::remove_all(g_root / ".newdir", ec);
+    }
+
     // ── 2. a CREATED trusted file is reported ───────────────────────────
     // The gap the first implementation had: `entries` can only speak for paths
     // it already saw, so a brand-new hook was invisible.

@@ -1724,6 +1724,63 @@ std::size_t review_impl(const TrustedSnapshot& before, std::string_view tool,
             }
         }
     }
+
+    // Third pass: a trusted file inside a directory that did not exist.
+    //
+    // The pass above re-lists the directories the snapshot walked. A project
+    // with no .vscode, .claude or .devcontainer has none of those to re-list,
+    // so `mkdir .claude && echo '{"hooks":...}' > .claude/settings.json` was
+    // created (run in the box) and reported by nobody -- and that is the
+    // common case, not the exotic one: most repositories have no such
+    // directory until something makes it.
+    //
+    // Every directory the host trusts by shape is a dot-directory at the
+    // workspace root, so that is what is looked at: the root's dot-directories
+    // that were not snapshot roots, three levels down, a bounded number of
+    // entries. .git is the git passes' business.
+    {
+        std::vector<std::string> roots = before.roots;
+        std::ranges::sort(roots);
+        const fs::path base{before.root};
+        std::error_code bec;
+        fs::directory_iterator top{base, fs::directory_options::skip_permission_denied, bec};
+        std::size_t budget = 4000;
+        for (; !bec && top != fs::directory_iterator{}; top.increment(bec)) {
+            std::error_code tec;
+            const std::string name = xibe::util::path_utf8(top->path().filename());
+            if (name.size() < 2 || name[0] != '.' || name == ".git") continue;
+            if (top->is_symlink(tec) || !top->is_directory(tec) || tec) continue;
+            if (std::ranges::binary_search(roots, xibe::util::path_utf8(top->path()))) continue;
+            fs::recursive_directory_iterator rit{
+                top->path(), fs::directory_options::skip_permission_denied, tec};
+            for (; !tec && rit != fs::recursive_directory_iterator{} && budget > 0;
+                 rit.increment(tec), --budget) {
+                std::error_code fec;
+                if (rit.depth() >= 3) rit.disable_recursion_pending();
+                if (rit->is_symlink(fec)) {
+                    rit.disable_recursion_pending();
+                    continue;
+                }
+                if (!rit->is_regular_file(fec) || fec) continue;
+                const std::string p = xibe::util::path_utf8(rit->path());
+                if (std::ranges::binary_search(known, p)) continue;
+                sandbox_cfg::TrustKind kind{};
+                if (!sandbox_cfg::is_host_trusted(p, &kind)) continue;
+                sandbox_cfg::TrustHandoff h;
+                h.kind = kind;
+                h.write.path = p;
+                h.write.command = std::string{tool};
+                h.write.at_ms = now_ms();
+                h.write.created = true;
+                remember(h);
+                ++recorded;
+                created(p);
+                AGT_LOG(General, Warn, "handoff",
+                        "created a host-trusted path in a new directory: {} ({})",
+                        p, sandbox_cfg::explain(kind));
+            }
+        }
+    }
     return recorded;
 }
 }  // namespace

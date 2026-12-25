@@ -1,6 +1,7 @@
 // script_tool_test — the `script` tool: the bridge protocol, the gate, the
 // caps, and an end-to-end run with python3 (skipped when there is none).
 
+#include <csignal>
 #include <maya/core/target.hpp>
 #if !MAYA_OS_WINDOWS   // the bridge is POSIX-only (socketpair, fd 3)
 
@@ -295,6 +296,11 @@ TEST_CASE("script: a PreToolUse hook governs the calls a script makes") {
         MESSAGE("python3 not on PATH; skipping");
         return;
     }
+    // As main() does. A hook is handed the event on stdin, and this one
+    // exits without reading it: whichever of "hook exits" and "event is
+    // written" comes second decides whether the write meets a closed pipe.
+    // With SIGPIPE at its default that killed the test binary on CI.
+    std::signal(SIGPIPE, SIG_IGN);
     TempWorkspace ws;
     const fs::path hooks_file = ws.dir / ".xibe" / "hooks.json";
     fs::create_directories(hooks_file.parent_path());

@@ -607,8 +607,11 @@ struct Conn {
     bool http_connect{false}; // CONNECT (a tunnel) vs absolute-form (forwarded)
     std::string in;           // what the client has sent and we have not parsed
     std::string to_up;        // bytes queued for the upstream (the HTTP head)
+    std::string to_client;    // bytes queued for the client
     bool client_open{true};
     bool up_open{true};
+    bool client_eof{false};   // the client finished SENDING; it may still read
+    bool up_shut{false};      // ...and we passed that on (shutdown SHUT_WR)
     // The dial: the addresses the filter passed, which one is in flight, and
     // when to give up on it and on the whole attempt.
     std::vector<Addr> cands;
@@ -624,17 +627,35 @@ struct Conn {
     }
 };
 
+// How much one direction may hold before we stop reading its source. The
+// poll then leaves that source alone until the sink has drained: the kernel's
+// socket buffer fills and the sender waits, which is what backpressure is.
+inline constexpr std::size_t kRelayBacklog = 256 * 1024;
+
 // Read whatever is available, without blocking. false = the client is gone.
+//
+// Two regimes. Before the tunnel is up, `in` is a request HEAD, and one that
+// passes 64 KiB is not a request: refuse it. Once relaying, `in` is payload,
+// and the same test was a bug -- an upload that arrived faster than one poll
+// turn was read past 64 KiB and the client was declared gone. Measured: a
+// 3 MB POST through the box died after 130915 bytes, so `git push` and every
+// upload of any size failed. Payload is bounded by backlog instead.
+//
+// EOF is not "gone" either: a client that finished sending (shutdown(SHUT_WR),
+// HTTP/1.0, `nc`) is still waiting for the answer.
 bool conn_fill(Conn& c) {
-    char buf[4096];
+    const bool relaying = c.phase == Conn::Phase::relay;
+    char buf[16 * 1024];
     for (;;) {
+        if (relaying && c.in.size() + c.to_up.size() >= kRelayBacklog) return true;
         const ssize_t n = ::read(c.client, buf, sizeof buf);
         if (n > 0) {
-            if (c.in.size() + static_cast<std::size_t>(n) > 64 * 1024) return false;
+            if (!relaying && c.in.size() + static_cast<std::size_t>(n) > 64 * 1024)
+                return false;
             c.in.append(buf, static_cast<std::size_t>(n));
             continue;
         }
-        if (n == 0) return false;                     // orderly close
+        if (n == 0) { c.client_eof = true; return true; }   // done sending
         if (errno == EINTR) continue;
         if (errno == EAGAIN || errno == EWOULDBLOCK) return true;
         return false;
@@ -943,14 +964,17 @@ bool Proxy::start(int listen_fd, std::vector<std::string> allow_hosts) {
                     short cev = 0;
                     // Read from the client while we still want its bytes and
                     // are not sitting on a backlog for the upstream.
-                    if (c.client_open && c.to_up.size() < 256 * 1024) cev |= POLLIN;
+                    if (c.client_open && !c.client_eof && c.to_up.size() < kRelayBacklog)
+                        cev |= POLLIN;
+                    if (c.client_open && !c.to_client.empty()) cev |= POLLOUT;
                     fds.push_back(pollfd{c.client, cev, 0});
                     if (c.up >= 0) {
                         short uev = 0;
                         if (c.phase == Conn::Phase::dial) {
                             uev = POLLOUT;   // writable = the connect settled
                         } else {
-                            if (c.up_open) uev |= POLLIN;
+                            if (c.up_open && c.to_client.size() < kRelayBacklog)
+                                uev |= POLLIN;
                             if (!c.to_up.empty()) uev |= POLLOUT;
                         }
                         fds.push_back(pollfd{c.up, uev, 0});
@@ -1013,7 +1037,8 @@ bool Proxy::start(int listen_fd, std::vector<std::string> allow_hosts) {
                         if (c.phase == Conn::Phase::done) continue;
                         // A client that hung up before finishing its request
                         // has nothing more to say.
-                        if (!c.client_open && c.phase != Conn::Phase::relay) {
+                        if ((!c.client_open || c.client_eof)
+                            && c.phase != Conn::Phase::relay) {
                             c.close_all();
                             continue;
                         }
@@ -1023,30 +1048,21 @@ bool Proxy::start(int listen_fd, std::vector<std::string> allow_hosts) {
                     }
                     if (c.phase != Conn::Phase::relay) continue;
 
-                    // Relay. `in` holds client->upstream bytes, `to_up` is
-                    // what has not been written yet; the reverse direction
-                    // writes straight through because the client is the one
-                    // that asked for the data.
+                    // Relay. Each direction is a queue with a bound: read the
+                    // source only while its queue has room, write the sink
+                    // when it is ready. The upstream->client half used to
+                    // write straight through and, when the client was slow,
+                    // BLOCK this one thread on it for up to two seconds and
+                    // then drop the connection: a paused reader lost its
+                    // download and stalled everyone else's while it did.
                     if (!c.in.empty()) { c.to_up += c.in; c.in.clear(); }
-                    if (ur & POLLOUT) conn_flush(c.up, c.to_up, c.up_open);
-                    if (ur & POLLIN) {
+                    if (!c.to_up.empty()) conn_flush(c.up, c.to_up, c.up_open);
+                    if ((ur & (POLLIN | POLLHUP)) && c.up_open) {
                         char buf[16 * 1024];
-                        for (;;) {
+                        while (c.to_client.size() < kRelayBacklog) {
                             const ssize_t n = ::read(c.up, buf, sizeof buf);
                             if (n > 0) {
-                                std::string out{buf, static_cast<std::size_t>(n)};
-                                conn_flush(c.client, out, c.client_open);
-                                if (!out.empty()) {
-                                    // The client is slower than the upstream.
-                                    // Blocking here is the honest thing: the
-                                    // alternative is an unbounded buffer, and
-                                    // this only stalls THIS connection.
-                                    pollfd w{c.client, POLLOUT, 0};
-                                    if (::poll(&w, 1, 2000) == 1)
-                                        conn_flush(c.client, out, c.client_open);
-                                    else
-                                        c.client_open = false;
-                                }
+                                c.to_client.append(buf, static_cast<std::size_t>(n));
                                 continue;
                             }
                             if (n == 0) { c.up_open = false; break; }
@@ -1056,18 +1072,28 @@ bool Proxy::start(int listen_fd, std::vector<std::string> allow_hosts) {
                             break;
                         }
                     }
+                    if (!c.to_client.empty() && c.client_open)
+                        conn_flush(c.client, c.to_client, c.client_open);
                     if ((cr | ur) & (POLLERR | POLLNVAL)) {
                         c.close_all();
                         continue;
                     }
-                    // Hangup on either side with nothing left to move ends it.
-                    const bool client_gone = !c.client_open || (cr & POLLHUP);
-                    const bool up_gone = !c.up_open || (ur & POLLHUP);
-                    if ((client_gone && c.to_up.empty()) || (up_gone && !c.client_open)
-                        || (up_gone && client_gone))
-                        c.close_all();
-                    else if (client_gone && c.to_up.empty() && c.up >= 0)
+                    // The client finished sending and all of it went up: tell
+                    // the upstream so, once. The answer still flows back.
+                    if (c.client_eof && c.to_up.empty() && !c.up_shut && c.up_open) {
                         ::shutdown(c.up, SHUT_WR);
+                        c.up_shut = true;
+                    }
+                    // Done when nothing more can move: the client is gone, or
+                    // the upstream is and everything it sent was delivered.
+                    // A POLLHUP with bytes still readable is not "gone" yet;
+                    // the read above takes them first and reports the close.
+                    // A full hangup (both directions, or a reset) is the
+                    // client gone, not merely done sending; conn_fill above
+                    // already took whatever it left.
+                    if (cr & POLLHUP) c.client_open = false;
+                    const bool up_done = !c.up_open && c.to_client.empty();
+                    if (!c.client_open || up_done) c.close_all();
                 }
 
                 std::erase_if(conns, [](const Conn& c) {

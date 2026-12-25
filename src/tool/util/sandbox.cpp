@@ -848,6 +848,37 @@ void add_toolchain_caches(claybin_backend::Posture& p) {
                         std::make_move_iterator(masks.end()));
     }
 
+#if MAYA_OS_LINUX
+    // HostReadable shows the box all of `/`, and /run is where the host's
+    // daemons keep their sockets. A read-only mount does not stop a
+    // connect(), so "your files are readable" quietly included "your session
+    // bus, the system bus and docker.sock answer". Run in the box with this
+    // scope: all four connected, and `systemd-run --user` behind the first
+    // runs any program outside every wall here.
+    //
+    // So every socket and directory directly under /run is masked. Symlinks
+    // stay (NixOS keeps /run/current-system there), and so does /run/media,
+    // which is the user's removable drives: files, which is what this scope
+    // is for. claybin withholds the connect right on a read-only `/` as the
+    // second wall (landlock abi 9+), for sockets that live anywhere else.
+    if (cfg.fs_scope == sandbox_cfg::FsScope::HostReadable) {
+        for (const char* run : {"/run", "/var/run"}) {
+            std::error_code ec;
+            if (fs::is_symlink(run, ec) || !fs::is_directory(run, ec)) continue;
+            fs::directory_iterator it{run, fs::directory_options::skip_permission_denied, ec};
+            for (; !ec && it != fs::directory_iterator{}; it.increment(ec)) {
+                std::error_code sec;
+                const auto st = it->symlink_status(sec);
+                if (sec) continue;
+                const bool dir = fs::is_directory(st);
+                if (!dir && !fs::is_socket(st)) continue;
+                if (dir && it->path().filename() == "media") continue;
+                p.masked.push_back(::xibe::util::path_utf8(it->path()));
+            }
+        }
+    }
+#endif
+
 #if !MAYA_OS_WINDOWS
     // ── /dev/tty: the controlling terminal is xibe's own screen ────
     //
