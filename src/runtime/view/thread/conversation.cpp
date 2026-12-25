@@ -24,6 +24,7 @@
 #include <cstddef>
 #include <cstdio>
 #include <cstdlib>
+#include <format>
 #include <optional>
 #include <string_view>
 #include <utility>
@@ -63,6 +64,21 @@ namespace {
         && mm.text.empty()
         && mm.streaming_text.empty()
         && !mm.tool_calls.empty();
+}
+
+// "12s · 1.4k tok": how long the model has been thinking and, once the
+// provider counts it, how much. Empty for the first second.
+std::string thinking_progress(const Message& msg) {
+    const auto now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+        maya::anim_now().time_since_epoch()).count();
+    const std::int64_t secs = msg.thinking_elapsed_ms(now_ms) / 1000;
+    if (secs < 1) return {};
+    std::string out = secs < 60 ? std::format("{}s", secs)
+                                : std::format("{}m{:02}s", secs / 60, secs % 60);
+    const std::uint32_t toks = msg.telemetry ? msg.telemetry->reasoning_tokens : 0;
+    if (toks >= 1000)  out += std::format(" \xc2\xb7 {}.{}k tok", toks / 1000, (toks % 1000) / 100);
+    else if (toks > 0) out += std::format(" \xc2\xb7 {} tok", toks);
+    return out;
 }
 
 // Inside a subagent there is no sealed scrollback: its transcript is
@@ -240,6 +256,9 @@ void build_live_tail(const Model& m, std::size_t from, int& running_turn,
                 ind.spinner_glyph = std::string{m.s.spinner.current_frame()};
                 ind.label         = "thinking";
                 ind.words         = activity_indicator_words();
+                // Thinking with nothing to read yet: how long, and how much.
+                if (tail.thinking_open())
+                    ind.detail = thinking_progress(tail);
 
                 // The stream stats are the main turn's; an agent's
                 // indicator goes without them.

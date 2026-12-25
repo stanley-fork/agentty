@@ -2003,10 +2003,10 @@ provider::StreamResult run_one_completion(Thread& thread,
                     pump();
                 } else if constexpr (std::same_as<T, StreamThinkingDelta>) {
                     text_events.reasoning(e.text);
-                    thinking_text += e.text;
+                    thinking_text += e.shown_text();
                     if (stats && stats->live.thinking_since_ms == 0) stats->live.thinking_since_ms = steady_ms();
                     streamed(e.text.size());
-                    to_view(e.text, true);
+                    to_view(e.shown_text(), true);
                     pump();
                 } else if constexpr (std::same_as<T, StreamToolUseStart>) {
                     ToolUse tc;

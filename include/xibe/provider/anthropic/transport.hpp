@@ -76,6 +76,8 @@ struct Request {
     // effort holds the thinking display fixed for the thread, so it needs
     // the user's choice, not the turn's.
     bool reasoning_hidden = false;
+    // Copied from provider::Request: live titles over a late summary.
+    bool reasoning_live = true;
 };
 
 using EventSink = std::function<void(Msg)>;

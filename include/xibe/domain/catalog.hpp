@@ -596,6 +596,14 @@ struct ModelCapabilities {
         return family == Family::Sonnet && generation == 5 && revision == 5;
     }
 
+    // These send the summary of a thinking block only once its reasoning is
+    // over, and no request setting changes that. What does arrive while they
+    // think: titles (in the summary's place) and a running token count.
+    [[nodiscard]] constexpr bool summary_after_thinking() const noexcept {
+        return (family == Family::Opus || family == Family::Sonnet)
+            && generation == 5 && revision == 6;
+    }
+
     // These bind each thinking block to the exact prefix that produced it, so
     // replaying one after the system prompt or tools changed 400s. Sending
     // block_binding:{prefix_mismatch_behavior:"drop_block"} (beta
@@ -1460,6 +1468,21 @@ inline void learn_no_per_message_effort(std::string_view model_id) {
 [[nodiscard]] inline bool per_message_effort_rejected(std::string_view model_id) {
     if (!per_message_effort_detail::reg().any()) return false;
     return per_message_effort_detail::reg()
+        .find(scoped_caps_key(model_id, "anthropic"), {}).value_or(false);
+}
+
+// Models whose API refused the live-thinking betas (an organization on the
+// HIPAA terms gets a 400 for them). The transport asks for the plain summary
+// for the rest of the session.
+namespace live_thinking_detail {
+inline Registry<bool>& reg() { static Registry<bool> r; return r; }
+} // namespace live_thinking_detail
+inline void learn_no_live_thinking(std::string_view model_id) {
+    live_thinking_detail::reg().set(scoped_caps_key(model_id, "anthropic"), true);
+}
+[[nodiscard]] inline bool live_thinking_rejected(std::string_view model_id) {
+    if (!live_thinking_detail::reg().any()) return false;
+    return live_thinking_detail::reg()
         .find(scoped_caps_key(model_id, "anthropic"), {}).value_or(false);
 }
 

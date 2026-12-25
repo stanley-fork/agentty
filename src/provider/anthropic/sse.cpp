@@ -10,12 +10,14 @@
 
 #include "xibe/provider/anthropic/sse.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 
 #include <nlohmann/json.hpp>
 #include <simdjson.h>
@@ -27,6 +29,21 @@ namespace xibe::provider::anthropic {
 namespace {
 
 using json = nlohmann::json;
+
+// A thinking_delta, from either parser. `estimated` is the tokens thought
+// since the last estimate (0: the event has none).
+void on_thinking(StreamCtx& ctx, std::string text, std::int64_t estimated) {
+    ++ctx.thinking_deltas;
+    StreamThinkingDelta e;
+    e.title = ctx.titles && text.ends_with('\n');
+    e.text  = std::move(text);
+    ctx.sink(std::move(e));
+    if (estimated <= 0) return;
+    ctx.thinking_tokens += static_cast<int>(std::min<std::int64_t>(estimated, 1'000'000));
+    StreamUsage su;
+    su.reasoning_output_tokens = ctx.thinking_tokens;
+    ctx.sink(su);
+}
 
 // Fast path: content_block_delta dominates stream volume (one per output
 // token).  simdjson's ondemand walks the bytes in-place, grabs the two
@@ -129,8 +146,9 @@ FastDelta dispatch_content_block_delta_fast(StreamCtx& ctx, std::string_view dat
         // — the reducer bumps last_event_at on this Msg too.
         std::string_view text;
         if (delta["thinking"].get_string().get(text)) return FastDelta::Recognized;
-        ++ctx.thinking_deltas;
-        ctx.sink(StreamThinkingDelta{std::string{text}, {}});
+        std::int64_t est = 0;
+        if (delta["estimated_tokens"].get_int64().get(est)) est = 0;   // absent or null
+        on_thinking(ctx, std::string{text}, est);
         return FastDelta::Handled;
     }
     if (delta_type == "signature_delta") {
@@ -373,8 +391,10 @@ void dispatch_event(StreamCtx& ctx, std::string_view name, std::string_view data
                 }
             } else if (type == "thinking_delta") {
                 // Capture reasoning text for replay; also a liveness signal.
-                ++ctx.thinking_deltas;
-                ctx.sink(StreamThinkingDelta{delta.value("thinking", ""), {}});
+                const auto est = delta.find("estimated_tokens");
+                on_thinking(ctx, delta.value("thinking", ""),
+                            est != delta.end() && est->is_number_integer()
+                                ? est->get<std::int64_t>() : 0);
             } else if (type == "signature_delta") {
                 ++ctx.thinking_deltas;
                 ctx.sink(StreamThinkingDelta{{}, delta.value("signature", "")});
@@ -415,6 +435,9 @@ void dispatch_event(StreamCtx& ctx, std::string_view name, std::string_view data
                 su.cache_read_input_tokens     = u.value("cache_read_input_tokens", 0);
                 su.cache_reported = u.contains("cache_read_input_tokens")
                                  || u.contains("cache_creation_input_tokens");
+                if (const auto d = u.find("output_tokens_details");
+                    d != u.end() && d->is_object())
+                    su.reasoning_output_tokens = d->value("thinking_tokens", 0);
                 ctx.sink(su);
             }
             if (j.contains("delta") && j["delta"].contains("stop_reason")

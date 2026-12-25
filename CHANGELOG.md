@@ -26,6 +26,17 @@ All notable changes to xibe (called agentty up to 0.9.77). Versions follow [SemV
   is done.
 
 ### Fixed
+- **Thinking is live again on Claude Opus 5.6 and Sonnet 5.6.** These
+  models send the summary of their thinking only once they are done, so you
+  watched an empty row for up to a minute and then got it all at once. xibe
+  now asks for what they do send meanwhile: short lines saying what they
+  are working on, and a running token count, with the time so far on the
+  row before the first line. Settings → **Thinking** → *shown* still gets
+  the whole summary, after the fact.
+- **The speed in the status bar counts thinking.** It said `0.0 t/s` over a
+  flat graph for as long as a model reasoned, on every provider.
+- **Claude's thinking tokens are the real count**, in the thread, the
+  output viewer and the stats, not a guess from the summary's length.
 - **Background work reads right in a narrow terminal.** The composer kept
   quiet about a running agent when its name didn't fit; it now shows a
   short count (`↗ 2`). A card's `^D` hint is no longer cut in half, and the

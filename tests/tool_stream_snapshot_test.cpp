@@ -12,6 +12,7 @@
 #include "xibe/runtime/app/update/internal.hpp"
 #include "xibe/runtime/model.hpp"
 #include "xibe/runtime/msg.hpp"
+#include "xibe/runtime/stream_rate.hpp"
 #include "xibe/runtime/view/thread/turn/agent_timeline/tool_body_preview.hpp"   // task_status_row
 #include "xibe/runtime/view/thread/turn/agent_timeline/tool_helpers.hpp"        // tool_event_status
 
@@ -72,6 +73,44 @@ TEST_CASE("thinking clock: starts at the block, stops when the turn ends") {
     m2 = at(std::move(m2), std::move(err), 2000ms);
     CHECK(!m2.d.current.messages.back().thinking_open());
     CHECK(m2.d.current.messages.back().reasoning_ms == 2000);
+}
+
+TEST_CASE("thinking titles: a row each on screen, replayed as they came") {
+    auto feed = [](A::Model m, A::msg::StreamMsg ev) {
+        auto [next, cmd] = D::step(::xibe::app::detail::stream_update, std::move(m), std::move(ev));
+        (void)cmd;
+        return std::move(next);
+    };
+    A::Model m;
+    m.now = xibe::app::kTestEpoch + std::chrono::seconds{1};
+    m.s.phase = A::phase::Streaming{};
+    A::Message a; a.role = A::Role::Assistant;
+    m.d.current.messages.push_back(std::move(a));
+    for (const char* t : {"Reading the parser.\n", "Checking the tests.\n"}) {
+        A::StreamThinkingDelta d;
+        d.text  = t;
+        d.title = true;
+        m = feed(std::move(m), std::move(d));
+    }
+    A::StreamUsage est; est.reasoning_output_tokens = 400;
+    m = feed(std::move(m), est);
+    const auto& msg = m.d.current.messages.back();
+    CHECK(msg.thinking == "Reading the parser.  \nChecking the tests.  \n");
+    REQUIRE(msg.thinking_blocks.size() == 1);
+    CHECK(msg.thinking_blocks[0].text == "Reading the parser.\nChecking the tests.\n");
+    REQUIRE(msg.telemetry);
+    CHECK(msg.telemetry->reasoning_tokens == 400);
+    CHECK(msg.thinking_open());
+    // The tok/s readout counts it, by the provider's number, until the answer.
+    auto rate = xibe::stream_rate(m);
+    REQUIRE(rate);
+    CHECK(rate->thinking);
+    CHECK(rate->bytes == 1600);
+    m = feed(std::move(m), A::StreamTextDelta{"answer"});
+    rate = xibe::stream_rate(m);
+    REQUIRE(rate);
+    CHECK_FALSE(rate->thinking);
+    CHECK(rate->bytes == 6);
 }
 
 TEST_CASE("ACP: prose after a tool card continues in a new message, not the finished one") {

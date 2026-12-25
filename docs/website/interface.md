@@ -148,9 +148,15 @@ Colour changes repaint everything. **Layout** changes (density, shape, prose wid
 
 Both lay out in the same rows, so switching never moves the screen. In fill, a running tool's card shows how long it has been running next to its name (`● Shell  4.2s  cd …`), and the status bar is its own small card under the composer, tinted by what the model is doing. Fill needs real colours to tint with: under `native` with a terminal that doesn't report its background, cards fall back to square lines.
 
+### Thinking
+
+**collapsed** (default) keeps the last few lines of the model's reasoning in view as it arrives. **shown** keeps all of it, and **hidden** none; the model thinks just as much either way.
+
+Claude Opus 5.6 and Sonnet 5.6 send their summary only after they finish thinking. Under *collapsed*, xibe asks them for live status lines ("Checking the retry path") in its place. Under *shown* you get the full summary, once it's ready. Both show the token count and the time as they climb.
+
 ### Thinking animation
 
-While the model works and nothing has arrived yet, one row above the composer says so. **Thinking animation** picks what that row looks like; its list in Appearance plays each style as you move through it. Hover a name below to watch it, recorded from the real xibe.
+While the model works and nothing has arrived yet, one row above the composer says so, with how long it has been thinking. **Thinking animation** picks what that row looks like; its list in Appearance plays each style as you move through it. Hover a name below to watch it, recorded from the real xibe.
 
 | Style | What moves |
 |---|---|

@@ -3102,9 +3102,10 @@ StopReason AgentServer::stream_completion(Io io, const Cap& cap, const std::stri
                         }
                         if (!ev.text.empty()) {
                             open_block().text += ev.text;
-                            assistant.thinking += ev.text;   // replayed on load
+                            const std::string shown = ev.shown_text();
+                            assistant.thinking += shown;   // replayed on load
                             send_update(cap, sid, a::SU_AgentThoughtChunk{
-                                text_block(ev.text), a::Just(a::MessageId{msg_id})});
+                                text_block(shown), a::Just(a::MessageId{msg_id})});
                         }
                     } else if constexpr (std::is_same_v<E, StreamReasoning>) {
                         // Codex/Responses encrypted reasoning: replayed on the
@@ -3205,7 +3206,11 @@ StopReason AgentServer::stream_completion(Io io, const Cap& cap, const std::stri
                         last_retry_after = ev.retry_after;
                         last_err_replayable = !ev.non_replayable;
                     } else if constexpr (std::is_same_v<E, StreamUsage>) {
-                        last_usage = ev; have_usage = true;
+                        // A mid-thought estimate carries no totals.
+                        if (ev.input_tokens || ev.output_tokens
+                            || ev.cache_read_input_tokens || ev.cache_creation_input_tokens) {
+                            last_usage = ev; have_usage = true;
+                        }
                     }
                 }, domain);
             }

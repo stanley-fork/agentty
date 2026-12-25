@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <chrono>
 #include <cstdio>
 #include <format>
@@ -110,6 +111,10 @@ namespace headers {
     // Added ONLY when the user opted into "show reasoning" (^R) with an effort
     // tier on; the default keeps thinking off entirely (no dead-air).
     inline constexpr const char* beta_interleaved_thinking   = "interleaved-thinking-2025-05-14";
+    // What a model with a late summary can send while it thinks: titles
+    // (display:"titles") and estimated_tokens on its thinking deltas.
+    inline constexpr const char* beta_thinking_titles        = "thinking-display-titles-2026-12-01";
+    inline constexpr const char* beta_thinking_token_count   = "thinking-token-count-2026-05-13";
 } // namespace headers
 
 namespace {
@@ -152,7 +157,9 @@ json tool_spec_to_json(const ToolSpec& s) {
 std::string select_betas(std::string_view model, bool is_oauth,
                          bool any_eager_streaming = false,
                          bool thinking_on = false,
-                         bool per_message_effort = false) {
+                         bool per_message_effort = false,
+                         bool titles = false,
+                         bool thinking_tokens = false) {
     // Single decode site for all model-id introspection — see
     // ModelCapabilities::from_id for why we tokenise rather than
     // substring-match. Adding a new beta gated on a new family /
@@ -185,6 +192,8 @@ std::string select_betas(std::string_view model, bool is_oauth,
         b.emplace_back(headers::beta_interleaved_thinking);
     if (caps.binds_thinking_to_prefix()) b.emplace_back(headers::beta_thinking_binding);
     if (per_message_effort)              b.emplace_back(headers::beta_per_message_effort);
+    if (titles)                          b.emplace_back(headers::beta_thinking_titles);
+    if (thinking_tokens)                 b.emplace_back(headers::beta_thinking_token_count);
 
     std::string out;
     for (size_t i = 0; i < b.size(); ++i) {
@@ -451,6 +460,16 @@ provider::StreamResult run_stream_sync(Request req, EventSink sink, http::Cancel
     int effort_changes = 0;
     std::string build_error;
 
+    // Something to see while the model thinks, where the summary only comes
+    // afterwards: a running token count, and titles unless the user wants the
+    // whole summary.
+    bool live_thinking = off_caps.summary_after_thinking()
+                      && !live_thinking_rejected(wire_model_id(req.model));
+    auto titles_on = [&] { return live_thinking && req.reasoning_live; };
+    auto display_for = [&](bool visible) {
+        return !visible ? "omitted" : titles_on() ? "titles" : "summarized";
+    };
+
     // The whole body for one effort mode. Takes the base by value: the
     // parameter shadows the outer `body` on purpose, so the legacy thinking
     // block below reads exactly as it did. Empty on a build failure (already
@@ -463,7 +482,7 @@ provider::StreamResult run_stream_sync(Request req, EventSink sink, http::Cancel
         // The display is the user's choice, not the turn's: it is part of
         // the thinking config, which must not change between requests.
         body["thinking"] = json{{"type", "adaptive"},
-                                {"display", req.reasoning_hidden ? "omitted" : "summarized"}};
+                                {"display", display_for(!req.reasoning_hidden)}};
         body["output_config"] = json{{"effort", plan.top}};
     } else {
     // Reasoning effort + adaptive thinking. req.effort is pre-clamped to the
@@ -516,7 +535,7 @@ provider::StreamResult run_stream_sync(Request req, EventSink sink, http::Cancel
             // display works in both modes. The enabled path returns the
             // summary by default, so say "omitted" when the user hid it:
             // same thinking, same bill, no text to drop.
-            thinking["display"] = req.show_reasoning ? "summarized" : "omitted";
+            thinking["display"] = display_for(req.show_reasoning);
             body["thinking"] = std::move(thinking);
             // Opus 4.5 is the one extended-thinking-only model that ALSO honors
             // output_config.effort, which COMPOSES with budget_tokens (effort
@@ -529,7 +548,7 @@ provider::StreamResult run_stream_sync(Request req, EventSink sink, http::Cancel
             // Adaptive thinking omits its text by default on many models;
             // ask for the summary when it will be shown, and say "omitted"
             // otherwise so a model whose default is summarized doesn't send it.
-            thinking["display"] = req.show_reasoning ? "summarized" : "omitted";
+            thinking["display"] = display_for(req.show_reasoning);
             body["thinking"]      = std::move(thinking);
             body["output_config"] = json{{"effort", req.effort}};
         }
@@ -619,6 +638,7 @@ provider::StreamResult run_stream_sync(Request req, EventSink sink, http::Cancel
 
     StreamCtx ctx;
     ctx.sink = std::move(sink);
+    ctx.titles = titles_on();
 
     http::Request hreq;
     hreq.method  = http::HttpMethod::Post;
@@ -638,9 +658,11 @@ provider::StreamResult run_stream_sync(Request req, EventSink sink, http::Cancel
     const bool any_eager = std::ranges::any_of(req.tools,
         [](const auto& t){ return t.eager_input_streaming; });
     auto headers_for = [&](bool pm) {
+        const bool thinks = pm || !req.effort.empty();
         return build_request_headers(req.auth,
                                      select_betas(req.model, is_oauth, any_eager,
-                                                  pm || !req.effort.empty(), pm),
+                                                  thinks, pm, thinks && titles_on(),
+                                                  thinks && live_thinking),
                                      /*timeout_seconds=*/300,
                                      /*streaming=*/true,
                                      /*retry_count=*/req.retry_count);
@@ -669,6 +691,30 @@ provider::StreamResult run_stream_sync(Request req, EventSink sink, http::Cancel
     http::CancelTokenPtr cancel_for_end = cancel;
     auto& client = http::default_client(::xibe::IoAccess::grant());
     auto result  = client.stream(hreq, sc.handler(), tos, cancel);
+
+    // The live-thinking betas refused. Same recovery as below: a 400 streams
+    // nothing, so remember it and send once more asking for the summary.
+    if (result && sc.http_status == 400 && live_thinking) {
+        std::string eb = sc.error_body;
+        std::ranges::transform(eb, eb.begin(),
+                               [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        if (eb.find("thinking-display-titles") != std::string::npos
+            || eb.find("thinking-token-count") != std::string::npos
+            || eb.find("titles") != std::string::npos
+            || eb.find("hipaa") != std::string::npos) {
+            AGT_LOG(Wire, Warn, "anthropic.live_thinking_rejected",
+                    "model={} body={}", req.model, ::xibe::logx::body(eb.substr(0, 300)));
+            learn_no_live_thinking(wire_model_id(req.model));
+            live_thinking = false;
+            ctx.titles    = false;
+            if (std::string plain = build_body(body, per_msg); !plain.empty()) {
+                hreq.headers = headers_for(per_msg);
+                hreq.body    = std::move(plain);
+                arm();
+                result = client.stream(hreq, sc.handler(), tos, cancel);
+            }
+        }
+    }
 
     // Per-message effort refused (a model or route without it, an endpoint
     // that doesn't know the beta). A 400 streams nothing, so learn it for the

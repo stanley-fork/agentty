@@ -143,6 +143,18 @@ TEST_CASE("per-message effort: the models Anthropic lists, and only those") {
     }
 }
 
+TEST_CASE("live thinking: the models whose summary comes late, until one refuses") {
+    using MC = ModelCapabilities;
+    for (auto id : {"claude-opus-5-6", "claude-sonnet-5-6", "claude-opus-5-6[1m]"})
+        CHECK(MC::from_id(id).summary_after_thinking());
+    for (auto id : {"claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "gpt-5.6-luna"})
+        CHECK_FALSE(MC::from_id(id).summary_after_thinking());
+    CHECK_FALSE(live_thinking_rejected("claude-opus-5-6"));
+    learn_no_live_thinking("claude-opus-5-6");
+    CHECK(live_thinking_rejected("claude-opus-5-6"));
+    CHECK_FALSE(live_thinking_rejected("claude-sonnet-5-6"));
+}
+
 TEST_CASE("per-message effort: a model that refused it is remembered") {
     CHECK_FALSE(per_message_effort_rejected("claude-opus-5-5"));
     learn_no_per_message_effort("claude-opus-5-5");

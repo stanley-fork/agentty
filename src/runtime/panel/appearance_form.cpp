@@ -326,8 +326,8 @@ form::Form build_appearance_form(const up::Prefs& p, const up::Detected& d) {
             up::Thinking::Shown, up::Thinking::Collapsed, up::Thinking::Hidden,
         };
         static constexpr std::array<const char*, 3> kThinkBlurbs = {
-            "reasoning inline",
-            "the last few lines, as it goes",
+            "all of it · Claude 5.6 sends it only once it's done thinking",
+            "the last few lines, live",
             "not shown · the model still thinks at your effort",
         };
         enum_choice(b, kApThinking, "Thinking", kThink, p.thinking,

@@ -109,6 +109,10 @@ struct Request {
     // The user hid reasoning (Appearance ▸ Thinking is Hidden), as opposed
     // to this turn simply not reasoning. Anthropic only.
     bool reasoning_hidden = false;
+    // Where a model can't stream its summary while it thinks, take short live
+    // titles in its place. False: the user reads the whole summary (Thinking
+    // is Shown), so wait for it. Anthropic only.
+    bool reasoning_live = true;
 
     // A short utility call (thread title, summary label): the answer is a
     // few words, so a thinking model should not think. Transports that can
@@ -208,6 +212,8 @@ void lower_shared(TReq& dst, Request& src) {
         dst.show_reasoning = src.show_reasoning;
     if constexpr (requires { dst.reasoning_hidden = src.reasoning_hidden; })
         dst.reasoning_hidden = src.reasoning_hidden;
+    if constexpr (requires { dst.reasoning_live = src.reasoning_live; })
+        dst.reasoning_live = src.reasoning_live;
     if constexpr (requires { dst.quick = src.quick; })
         dst.quick = src.quick;
     if constexpr (requires { dst.reasoning_off = src.reasoning_off; }) {

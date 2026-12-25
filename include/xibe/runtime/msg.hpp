@@ -321,6 +321,18 @@ struct StreamThinkingDelta {
     // reasoning back under the same name, as GitHub's client does.
     std::string wire_field;
     StreamSeq stream_seq = 0;
+    // `text` is one status line of what the model is working on (Anthropic's
+    // thinking titles), ending in a newline.
+    bool title = false;
+
+    // The text to show: each title on a row of its own (a markdown hard
+    // break; a plain newline would run them together). What is replayed to
+    // the API is always `text` itself, since an edited block is refused.
+    [[nodiscard]] std::string shown_text() const {
+        std::string s = text;
+        if (title && s.ends_with('\n')) s.insert(s.size() - 1, "  ");
+        return s;
+    }
 };
 // Codex/Responses reasoning-item capture. Unlike StreamThinkingDelta (which
 // carries visible summary text for the thinking block), this carries the

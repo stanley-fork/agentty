@@ -1516,6 +1516,8 @@ Cmd launch_stream(Model& m) {
         std::uint8_t        reasoning_off = 0;
         // Appearance ▸ Thinking is Hidden: think, but don't ask for the text.
         bool                hide_reasoning = false;
+        // Thinking is Shown: the whole summary, even where it comes late.
+        bool                whole_reasoning = false;
         std::optional<bool> model_supports_tools;
         std::optional<bool> model_supports_vision;
         // Resolved on the UI thread from `m.d.persisted`, not read from the
@@ -1679,6 +1681,7 @@ Cmd launch_stream(Model& m) {
         // does that), only whether the summary comes back to be shown.
         req.show_reasoning = !compacting && !req.effort.empty() && !in.hide_reasoning;
         req.reasoning_hidden = in.hide_reasoning;
+        req.reasoning_live   = !in.whole_reasoning;
         // Off is sent explicitly, including when Smart Mode routed this
         // turn to off: Claude 5 models think unless told not to. Compaction
         // is mechanical and never needs thinking, so it asks for off too.
@@ -1987,6 +1990,8 @@ Cmd launch_stream(Model& m) {
             .reasoning_off           = reasoning_off,
             .hide_reasoning          = m.d.ui().thinking
                                            == ui_prefs::Thinking::Hidden,
+            .whole_reasoning         = m.d.ui().thinking
+                                           == ui_prefs::Thinking::Shown,
             .model_supports_tools    = model_supports_tools,
             .model_supports_vision   = model_supports_vision,
             .org_blocks_vision       = detail::entitlement_blocked(

@@ -5,6 +5,7 @@
 #include <chrono>
 #include <vector>
 
+#include "xibe/runtime/stream_rate.hpp"
 #include "xibe/runtime/view/palette.hpp"
 
 namespace xibe::ui {
@@ -34,17 +35,14 @@ maya::TokenStreamSparkline::Config token_stream_sparkline_config(const Model& m)
 
     auto hist = ordered_rate_history(m.s);
     auto now  = maya::anim_now();
-    // Reach into the active ctx for the current sub-turn's live
-    // counters; nullptr means "no active stream" → we'll fall back
-    // to the historical sparkline.
-    const phase::Active* a = active_ctx(m.s.phase);
-    bool ever_streamed =
-        a && a->first_delta_at.time_since_epoch().count() != 0;
-    long long ts_ms = ever_streamed
+    // The current sub-turn's live output, reasoning included; nullopt means
+    // nothing is arriving → we'll fall back to the historical sparkline.
+    const auto src = stream_rate(m);
+    long long ts_ms = src
         ? std::chrono::duration_cast<std::chrono::milliseconds>(
-              now - a->first_delta_at).count()
+              now - src->since).count()
         : 0;
-    double approx_tok = a ? static_cast<double>(a->live_delta_bytes) / 4.0 : 0.0;
+    double approx_tok = src ? static_cast<double>(src->bytes) / 4.0 : 0.0;
 
     // Pick the displayed rate: live during streaming (after a 250 ms
     // warm-up so the first frame isn't a divide-by-tiny-time spike),

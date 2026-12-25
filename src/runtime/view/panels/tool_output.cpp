@@ -228,6 +228,7 @@ Element tool_output_panel(const Model& m) {
     // transcript's block: "Thinking ⠋" while live, "Reasoned" once done.
     bool thinking_live = false;
     std::int64_t thought_ms = -1;
+    std::size_t counted = 0;   // thinking tokens by the provider's count
     if (e.thinking) {
         for (const auto& msg : m.d.current.messages)
             if (msg.id == e.source) {
@@ -237,6 +238,7 @@ Element tool_output_panel(const Model& m) {
                     maya::anim_now().time_since_epoch()).count();
                 thinking_live = msg.thinking_open();
                 thought_ms = msg.thinking_elapsed_ms(now_ms);
+                if (msg.telemetry) counted = msg.telemetry->reasoning_tokens;
                 break;
             }
     }
@@ -777,7 +779,7 @@ Element tool_output_panel(const Model& m) {
     // clock ticks while live), so it sits after the cached rows.
     std::optional<maya::ToolViewer::Tail> viewer_tail;
     if (e.thinking && !cache.rows.empty() && o->query.empty()) {
-        const std::size_t toks = (e.output.size() + 3) / 4;
+        const std::size_t toks = counted ? counted : (e.output.size() + 3) / 4;
         auto tok_label = [](std::size_t t) {
             if (t < 1000) return std::to_string(t);
             if (t < 10000) return std::format("{}.{}k", t / 1000, (t % 1000) / 100);

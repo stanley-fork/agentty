@@ -2056,7 +2056,7 @@ Cmd stream_update(Model& m, msg::StreamMsg sm) {
                             m.now.time_since_epoch()).count();
                 if (!e.text.empty()) {
                     open_block().text += e.text;
-                    msg.thinking      += e.text;
+                    msg.thinking      += e.shown_text();
                     if (!e.wire_field.empty()) msg.reasoning_wire_field = e.wire_field;
                 }
                 if (!e.signature.empty()) {

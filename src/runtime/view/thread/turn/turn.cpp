@@ -1889,7 +1889,11 @@ std::optional<maya::Element> reasoning_slot(const Message& msg, const Model& m) 
     }
     maya::ReasoningStream rs{rcfg};
     rs.set_live(thinking_now);
-    rs.set_char_hint(msg.reasoning_display_text().size());
+    // The provider's own count when there is one: what comes back can be a
+    // summary or a few titles, a fraction of what was thought. The widget
+    // counts four characters to a token.
+    const std::size_t counted = msg.telemetry ? msg.telemetry->reasoning_tokens : 0;
+    rs.set_char_hint(counted ? counted * 4 : msg.reasoning_display_text().size());
     // Reasoning duration for the "· 3.2s" header meter: closed phases plus
     // the open one, so a turn that thinks, acts, and thinks again shows the
     // total rather than restarting or freezing at the first phase.

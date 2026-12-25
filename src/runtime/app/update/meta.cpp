@@ -28,6 +28,7 @@
 #include "xibe/runtime/mem.hpp"
 #include "xibe/runtime/panel/settings/items.hpp"      // ascend(): revalidate a restored list
 #include "xibe/runtime/settings_registry.hpp"   // tuning row write-back
+#include "xibe/runtime/stream_rate.hpp"
 #include "xibe/runtime/view/helpers.hpp"   // ui::profile_label
 #include "xibe/runtime/view/palette.hpp"   // ui::palette_context
 #include "xibe/store/store.hpp"
@@ -571,14 +572,12 @@ Cmd meta_update(Model& m, msg::MetaMsg mm) {
             // When nothing is in flight, pull it to rest at 0.
             {
                 double raw_target = 0.0;
-                if (auto* ra = active_ctx(m.s.phase);
-                    ra && m.s.is_streaming()
-                    && ra->first_delta_at.time_since_epoch().count() != 0) {
+                if (const auto src = stream_rate(m)) {
                     auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-                                  now - ra->first_delta_at).count();
+                                  now - src->since).count();
                     if (ms >= 250) {
                         double sec = std::max(0.001, static_cast<double>(ms) / 1000.0);
-                        raw_target = (static_cast<double>(ra->live_delta_bytes) / 4.0) / sec;
+                        raw_target = (static_cast<double>(src->bytes) / 4.0) / sec;
                     } else {
                         raw_target = m.s.disp_rate.target();  // hold during warm-up
                     }
@@ -970,20 +969,26 @@ Cmd meta_update(Model& m, msg::MetaMsg mm) {
             }
 
             // Sample tok/s into the sparkline ring every ~500 ms while
-            // the stream is actively producing bytes.
-            if (auto* a = active_ctx(m.s.phase);
-                a && m.s.is_streaming()
-                && a->first_delta_at.time_since_epoch().count() != 0) {
+            // the stream is actively producing bytes. A count of thinking
+            // tokens comes about once a second, in lumps: sample as each
+            // lands, or the graph would be spikes between zeros.
+            if (const auto src = stream_rate(m)) {
+                auto* a = active_ctx(m.s.phase);
                 constexpr auto kSampleInterval = std::chrono::milliseconds{500};
-                if (a->rate_last_sample_at.time_since_epoch().count() == 0) {
+                constexpr auto kThinkingQuiet  = std::chrono::milliseconds{2000};
+                const auto window = now - a->rate_last_sample_at;
+                // Fewer bytes than last time: the answer took over from the
+                // reasoning. Start again from it.
+                if (a->rate_last_sample_at.time_since_epoch().count() == 0
+                    || src->bytes < a->rate_last_sample_bytes) {
                     a->rate_last_sample_at    = now;
-                    a->rate_last_sample_bytes = a->live_delta_bytes;
-                } else if (now - a->rate_last_sample_at >= kSampleInterval) {
-                    auto window_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-                                         now - a->rate_last_sample_at).count();
-                    auto bytes_delta = (a->live_delta_bytes >= a->rate_last_sample_bytes)
-                                       ? (a->live_delta_bytes - a->rate_last_sample_bytes)
-                                       : 0;
+                    a->rate_last_sample_bytes = src->bytes;
+                } else if (window >= kSampleInterval
+                           && (!src->thinking || src->bytes != a->rate_last_sample_bytes
+                               || window >= kThinkingQuiet)) {
+                    auto window_ms =
+                        std::chrono::duration_cast<std::chrono::milliseconds>(window).count();
+                    auto bytes_delta = src->bytes - a->rate_last_sample_bytes;
                     float rate = window_ms > 0
                                ? (static_cast<float>(bytes_delta) / 4.0f)
                                  * (1000.0f / static_cast<float>(window_ms))
@@ -993,7 +998,7 @@ Cmd meta_update(Model& m, msg::MetaMsg mm) {
                         (m.s.rate_history_pos + 1) % StreamState::kRateSamples;
                     if (m.s.rate_history_pos == 0) m.s.rate_history_full = true;
                     a->rate_last_sample_at    = now;
-                    a->rate_last_sample_bytes = a->live_delta_bytes;
+                    a->rate_last_sample_bytes = src->bytes;
                 }
             }
             {

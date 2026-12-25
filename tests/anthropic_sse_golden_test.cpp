@@ -19,6 +19,7 @@
 
 #include "agtest.hpp"
 
+#include "xibe/provider/anthropic/sse.hpp"
 #include "xibe/provider/anthropic/transport.hpp"
 #include "xibe/runtime/msg.hpp"
 
@@ -90,6 +91,40 @@ std::uint64_t fnv1a(const std::string& s) {
 }
 
 } // namespace
+
+TEST_CASE("anthropic sse: thinking is live, titles and running token count") {
+    namespace ap = xibe::provider::anthropic;
+    auto frame = [](const std::string& delta) {
+        return "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,"
+               "\"delta\":" + delta + "}\n\n";
+    };
+    const std::string wire =
+        frame(R"({"type":"thinking_delta","thinking":"","estimated_tokens":150})")
+      + frame(R"({"type":"thinking_delta","thinking":"Reading the parser.\n","estimated_tokens":null})")
+      + frame(R"({"type":"thinking_delta","thinking":"","estimated_tokens":50})")
+      + "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{},\"usage\":"
+        "{\"output_tokens\":300,\"output_tokens_details\":{\"thinking_tokens\":260}}}\n\n";
+    for (const bool titles : {true, false}) {
+        ap::StreamCtx ctx;
+        ctx.titles = titles;
+        std::vector<StreamThinkingDelta> thoughts;
+        std::vector<int> tokens;
+        ctx.sink = [&](Msg m) {
+            auto* sm = std::get_if<StreamMsg>(&m);
+            if (!sm) return;
+            if (auto* t = std::get_if<StreamThinkingDelta>(sm)) thoughts.push_back(*t);
+            if (auto* u = std::get_if<StreamUsage>(sm)) tokens.push_back(u->reasoning_output_tokens);
+        };
+        ap::feed_sse(ctx, wire.data(), wire.size());
+        CHECK((tokens == std::vector<int>{150, 200, 260}));   // a sum, then the real count
+        REQUIRE(thoughts.size() == 3);
+        CHECK_FALSE(thoughts[0].title);
+        CHECK(thoughts[1].title == titles);
+        CHECK(thoughts[1].text == "Reading the parser.\n");   // replayed as it came
+        CHECK(thoughts[1].shown_text()
+              == (titles ? "Reading the parser.  \n" : "Reading the parser.\n"));
+    }
+}
 
 TEST_CASE("anthropic sse golden") {
     namespace ap = xibe::provider::anthropic;

@@ -97,6 +97,12 @@ struct StreamCtx {
     // tell "model is reasoning silently" apart from "wire is stalled" in
     // the debug log. Surfaced when the stream finishes.
     int thinking_deltas = 0;
+    // The request asked for thinking titles: a thinking_delta that ends in a
+    // newline is one title.
+    bool titles = false;
+    // Running sum of the wire's estimated_tokens. message_delta's usage has
+    // the real count at the end.
+    int thinking_tokens = 0;
 };
 
 // Feed one network read's worth of SSE bytes. Owns nothing: framing +
