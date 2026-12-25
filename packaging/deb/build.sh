@@ -4,7 +4,7 @@
 # Uses `ar` + `tar` only (both POSIX-standard, present on Arch/Alpine/macOS).
 # This is exactly the format dpkg-deb emits — `ar` archive of three members:
 #   debian-binary  (literal "2.0\n")
-#   control.tar.gz (DEBIAN/control + md5sums)
+#   control.tar.gz (DEBIAN/control + md5sums + postinst/postrm)
 #   data.tar.gz    (filesystem tree relative to /)
 #
 # Usage:  build.sh <version> <deb-arch> <binary-path> <output-dir>
@@ -43,6 +43,11 @@ printf 'Installed-Size: %s\n' "$size_kib" >> "$work/control/control"
 ( cd "$work/data" && find . -type f -print0 \
     | xargs -0 md5sum \
     | sed 's| \./| |' ) > "$work/control/md5sums"
+
+# Maintainer scripts: the AppArmor profile that lets the sandbox use user
+# namespaces on Ubuntu (see postinst).
+install -m755 "$here/postinst" "$work/control/postinst"
+install -m755 "$here/postrm"   "$work/control/postrm"
 
 # --- assemble archives --------------------------------------------------------
 ( cd "$work/control" && tar --owner=0 --group=0 --mtime='@0' \

@@ -12,14 +12,13 @@ Obsoletes:      agentty < 0.9.78
 # This single .rpm serves every rpm-based distro: dnf (Fedora), yum (CentOS/RHEL),
 # and zypper (openSUSE) all install it unchanged — `zypper install xibe`.
 
-Recommends:     bubblewrap
 Recommends:     openssh-clients
 
 %description
 xibe is a single-binary terminal client for Anthropic's Claude,
 written in C++26. Sub-millisecond cold start, sandboxed shell calls
-by default (via bubblewrap), and one-command SSH airgap for running
-the agent on hosts without direct internet access.
+by default (built in, nothing to install), and one-command SSH airgap
+for running the agent on hosts without direct internet access.
 
 Drop-in alternative to claude-code with no Node, Python, or Electron
 runtime. Bring your own model: any provider API key, a local Ollama model,

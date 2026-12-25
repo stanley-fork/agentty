@@ -11,7 +11,7 @@ arch="x86_64 aarch64"
 license="MIT"
 # xibe ships as a fully-static musl binary, so no runtime deps.
 depends=""
-# bubblewrap sandboxes bash/diagnostics tool calls; openssh powers `xibe airgap`.
+# The sandbox is built in (nothing to install); openssh powers `xibe airgap`.
 install=""
 options="!check !strip"  # prebuilt release binary; nothing to test or strip
 

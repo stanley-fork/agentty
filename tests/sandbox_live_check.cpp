@@ -30,6 +30,7 @@
 #include <netinet/in.h>
 #include <poll.h>
 #include <sys/socket.h>
+#include <sys/un.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -893,7 +894,14 @@ int main() {
             "        s=socket.socket(fam,socket.SOCK_DGRAM if fam!=1 else socket.SOCK_STREAM); s.close(); print(name,\"ok\")\n"
             "    except OSError as e: print(name,\"refused\",e.errno)' 2>&1", out);
         std::printf("  child said: %s", out.c_str());
-        expect(out.find("netlink refused") != std::string::npos, "AF_NETLINK socket refused");
+        // netlink is the box's own where it has a network namespace (that is
+        // getifaddrs), and the HOST's where it does not: refused there.
+        if (::clay::probe_host().net_namespaces)
+            expect(out.find("netlink ok") != std::string::npos,
+                   "AF_NETLINK works in the box's own network namespace");
+        else
+            expect(out.find("netlink refused") != std::string::npos,
+                   "AF_NETLINK socket refused (it would read the host's)");
         expect(out.find("vsock refused") != std::string::npos, "AF_VSOCK socket refused");
         expect(out.find("unix ok") != std::string::npos, "AF_UNIX still works");
         expect(out.find("inet ok") != std::string::npos, "AF_INET still works");
@@ -1131,7 +1139,7 @@ int main() {
             // Through the proxy: refused on the resolved address. `-x
             // "$http_proxy"` rather than a literal: without a netns the proxy
             // is on a kernel-chosen host-loopback port, not 3128.
-            run(p, "curl -sS --max-time 5 -o /dev/null -w loop=%{http_code} "
+            run(p, "curl -sS --max-time 5 --noproxy '' -o /dev/null -w loop=%{http_code} "
                    "-x \"$http_proxy\" http://127.0.0.1:48231/ 2>&1", out);
             expect(out.find("loop=403") != std::string::npos,
                    "the proxy refuses the host's loopback (#1)");
@@ -1300,6 +1308,110 @@ int main() {
                    sys.find("CORE_WRITABLE") == std::string::npos,
                "/proc/sys is read-only");
         expect_ns(sys.rfind("0\n", 0) == 0, "core_pattern still masked");
+    }
+
+    // ── what a toolchain needs from the box ─────────────────────────────────
+    //
+    // Each of these was broken in the shipped posture and found by running
+    // it: /tmp granted plain files only (so no venv, no fifo, and no
+    // ProcessPoolExecutor on Python 3.14, which binds a socket there); the
+    // private devpts was mounted but none of openpty()'s ioctls were allowed;
+    // getifaddrs() is netlink, which was refused, so Node's
+    // os.networkInterfaces() threw. With namespaces all of them are the
+    // box's own and cost nothing to give.
+    std::printf("\nwhat a toolchain needs:\n");
+    {
+        std::string out;
+        run(base_posture(),
+            "ln -s /usr /tmp/l && echo LINK_OK; mkfifo /tmp/f && echo FIFO_OK; "
+            "python3 -c \"import socket; s=socket.socket(socket.AF_UNIX); s.bind('/tmp/s'); "
+            "s.listen(); c=socket.socket(socket.AF_UNIX); c.connect('/tmp/s'); print('SOCK_OK')\" 2>&1; "
+            "python3 -c \"import os,pty; m,s=pty.openpty(); "
+            "print('PTY_OK' if os.isatty(s) else 'PTY_NOT_A_TTY')\" 2>&1; "
+            "python3 -c \"import fcntl,termios,pty; m,s=pty.openpty(); "
+            "fcntl.ioctl(s, termios.TIOCSTI, b'x'); print('TIOCSTI_WORKED')\" 2>&1 | tail -1; "
+            "python3 -c \"import socket; print('IFACES', [n for _, n in socket.if_nameindex()])\" 2>&1 | tail -1",
+            out);
+        std::printf("  child said: %s", out.c_str());
+        expect(out.find("LINK_OK") != std::string::npos, "/tmp takes a symlink");
+        expect(out.find("FIFO_OK") != std::string::npos, "/tmp takes a fifo");
+        expect_ns(out.find("SOCK_OK") != std::string::npos, "/tmp takes a unix socket, and it connects");
+        expect_ns(out.find("PTY_OK") != std::string::npos, "a pty of the command's own opens");
+        expect(out.find("TIOCSTI_WORKED") == std::string::npos,
+               "...and still cannot be typed into from outside it (TIOCSTI)");
+        expect_ns(out.find("IFACES ['lo']") != std::string::npos,
+                  "getifaddrs works and shows only the box's loopback");
+    }
+
+    // ── the host's daemons, by their sockets and terminals ──────────────────
+    //
+    // Unconditional: these have to hold on a host WITHOUT namespaces too,
+    // which is where they did not. There /tmp is the machine's, and a tmux
+    // server's socket in it ran a command outside the box; /dev was the
+    // machine's, and another terminal's pty opened for writing.
+    std::printf("\nthe host's daemons:\n");
+    {
+        const std::string sock = "/tmp/xibe-live-daemon-" + std::to_string(::getpid()) + ".sock";
+        ::unlink(sock.c_str());
+        const int ls = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+        sockaddr_un a{};
+        a.sun_family = AF_UNIX;
+        std::snprintf(a.sun_path, sizeof a.sun_path, "%s", sock.c_str());
+        const bool listening = ls >= 0
+            && ::bind(ls, reinterpret_cast<sockaddr*>(&a), sizeof a) == 0 && ::listen(ls, 4) == 0;
+        expect(listening, "(setup) a host daemon listens in /tmp");
+        const int ptm = ::posix_openpt(O_RDWR | O_NOCTTY | O_CLOEXEC);
+        const char* pn = (ptm >= 0 && ::grantpt(ptm) == 0 && ::unlockpt(ptm) == 0)
+            ? ::ptsname(ptm) : nullptr;
+        const std::string pts = pn ? pn : "/dev/pts/0";
+
+        std::string out;
+        run(base_posture(),
+            "python3 -c \"import socket; s=socket.socket(socket.AF_UNIX); s.connect('" + sock +
+            "'); print('DAEMON_REACHED')\" 2>&1 | tail -1; "
+            "python3 -c \"import os; os.open('" + pts + "', os.O_RDWR|os.O_NOCTTY); "
+            "print('TERMINAL_OPENED')\" 2>&1 | tail -1; "
+            "echo x > /dev/null && echo NULL_OK",
+            out);
+        std::printf("  child said: %s", out.c_str());
+        expect(out.find("DAEMON_REACHED") == std::string::npos,
+               "a host daemon's unix socket in /tmp is not reachable");
+        expect(out.find("TERMINAL_OPENED") == std::string::npos,
+               "another terminal's pty cannot be opened");
+        expect(out.find("NULL_OK") != std::string::npos, "/dev/null still works");
+        if (ptm >= 0) ::close(ptm);
+        if (ls >= 0) ::close(ls);
+        ::unlink(sock.c_str());
+    }
+
+    // ── a mask follows the file ─────────────────────────────────────────────
+    //
+    // Unconditional for the same reason. Without namespaces a mask is "every
+    // entry of the directory but this one", recompiled per command, so
+    // `mv .env e.txt` made the secret readable in the next command.
+    std::printf("\na mask follows the file:\n");
+    {
+        const std::filesystem::path root{kWorkspace};
+        std::error_code ec;
+        std::filesystem::remove(root / "moved.txt", ec);
+        std::filesystem::remove(root / "linked.txt", ec);
+        { std::ofstream{root / ".env"} << "MOVED=canary\n"; }
+        auto posture = [&] {
+            auto p = base_posture();
+            xibe::sandbox_cfg::Config c;
+            c.configured = true;
+            const char* home = std::getenv("HOME");
+            p.masked = xibe::sandbox_cfg::mask_paths(c, kWorkspace, home ? home : "");
+            return p;
+        };
+        std::string first, second;
+        run(posture(), "ln .env linked.txt 2>/dev/null; mv .env moved.txt 2>/dev/null; echo done", first);
+        run(posture(), "cat moved.txt linked.txt .env 2>&1", second);
+        std::printf("  child said: %s", second.c_str());
+        expect(second.find("MOVED=canary") == std::string::npos,
+               "a masked file stays masked under a new name or a second link");
+        for (const char* n : {".env", "moved.txt", "linked.txt"})
+            std::filesystem::remove(root / n, ec);
     }
 
     // ── long-lived children: MCP servers, ACP agents, rag peers ─────────────

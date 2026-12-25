@@ -72,7 +72,7 @@ set(_XIBE_CONSOLIDATED
     copilot_item_id_test wire_audit_test
     login_routing_test tool_advertisement_test gateway_context_window_test
     smart_settings_roundtrip_test sandbox_parity_test context_ladder_test
-    sandbox_win_posture_test netproxy_allowlist_test sandbox_preset_roundtrip_test update_release_window_test
+    sandbox_win_posture_test netproxy_allowlist_test netproxy_dial_test sandbox_preset_roundtrip_test update_release_window_test
     capability_conformance_test
     run_stream_json_test
     ollama_transport_test openai_transport_test session_affinity_test local_stream_cap_test tool_plan_test tool_search_eval_test tool_loading_wire_test request_size_budget_test schema_safety_test code_block_extract_test

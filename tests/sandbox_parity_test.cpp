@@ -278,7 +278,25 @@ TEST_CASE("sandbox: the SHIPPED posture compiles and masks on a no-userns host")
         host.cgroup_namespaces = false;
 
     namespace cb = xibe::tools::util::sandbox::claybin_backend;
-    const auto shipped = ag::claybin_posture_for_test();
+    auto shipped = ag::claybin_posture_for_test();
+    // A credential inside the workspace: a mask UNDER a granted directory,
+    // which is the case the per-entry form exists for. The shipped posture's
+    // own masks need not include one (the $HOME ones sit under no grant, and
+    // /dev/tty is one of a handful of named nodes), so this plants it.
+    // Not under /tmp: without a mount namespace /tmp is itself a grant, so a
+    // mask below it means listing the machine's whole /tmp, and a busy one
+    // (thousands of entries) is refused by design.
+    namespace fs = std::filesystem;
+    struct Ws {
+        fs::path path = fs::current_path() /
+            ("nouserns_ws_" + std::to_string(static_cast<long long>(::getpid())));
+        Ws() { fs::create_directories(path); }
+        ~Ws() { std::error_code ec; fs::remove_all(path, ec); }
+    } tmp;
+    { std::ofstream{tmp.path / ".env"} << "SECRET=1\n"; }
+    shipped.workspace = tmp.path.string();
+    shipped.cwd = shipped.workspace;
+    shipped.masked.push_back((tmp.path / ".env").string());
     const auto rep = cb::describe_for_host(shipped, host);
     INFO(rep.detail);
     REQUIRE(rep.ok);   // compiles: no preset may be refused for being on Ubuntu
@@ -287,17 +305,23 @@ TEST_CASE("sandbox: the SHIPPED posture compiles and masks on a no-userns host")
         for (const auto& w : rep.walls) if (w.name == name) return &w;
         return nullptr;
     };
-    const auto* fs = wall("filesystem.read");
-    REQUIRE(fs != nullptr);
+    const auto* fsr = wall("filesystem.read");
+    REQUIRE(fsr != nullptr);
     // strong only via the per-entry mask form -- never plain "landlock" with
     // the masks quietly gone.
-    if (!shipped.masked.empty())
-        CHECK(fs->mechanism.find("per-entry") != std::string::npos);
+    CHECK(fsr->strength == "strong");
+    CHECK(fsr->mechanism.find("per-entry") != std::string::npos);
     // the network is not the open host network: it is pinned by landlock
     // (proxy port, or nothing), and says so.
     const auto* net = wall("network.isolation");
     REQUIRE(net != nullptr);
     CHECK(net->mechanism.find("landlock net") != std::string::npos);
+    // /dev is the short list by name, not the machine's: your other
+    // terminals are in the machine's.
+    const auto* dev = wall("device.isolation");
+    REQUIRE(dev != nullptr);
+    CHECK(dev->strength == "partial");
+    CHECK(dev->mechanism.find("by name") != std::string::npos);
 }
 #endif  // MAYA_OS_LINUX
 
@@ -540,6 +564,31 @@ TEST_CASE("sandbox: only a denial the host user would not have hit is recorded")
 }
 #endif
 
+#if MAYA_OS_LINUX || MAYA_OS_APPLE
+TEST_CASE("sandbox: a global commit.gpgsign is noticed, so the model can be told") {
+    // With signing on, `git commit` in the box dies on the masked key
+    // ("Couldn't load public key ... failed to write commit object"), and a
+    // model that is not told either blames the repo or adds --no-gpg-sign.
+    namespace fs = std::filesystem;
+    agtest::TempDir tmp{"gitsign"};
+    const fs::path cfg = tmp.path() / "gitconfig";
+    const char* old = std::getenv("GIT_CONFIG_GLOBAL");
+    const std::string saved = old ? old : "";
+    ::setenv("GIT_CONFIG_GLOBAL", cfg.c_str(), 1);
+
+    { std::ofstream{cfg} << "[user]\n\tname = T\n"; }
+    CHECK_FALSE(ag::host_signs_commits());
+    // A different size, so the stamp moves even inside one mtime tick.
+    { std::ofstream{cfg} << "[user]\n\tname = T\n[commit]\n\tgpgsign = true\n"; }
+    CHECK(ag::host_signs_commits());
+    { std::ofstream{cfg} << "[commit]\n\tgpgsign = false\n"; }
+    CHECK_FALSE(ag::host_signs_commits());
+
+    if (old) ::setenv("GIT_CONFIG_GLOBAL", saved.c_str(), 1);
+    else ::unsetenv("GIT_CONFIG_GLOBAL");
+}
+#endif
+
 TEST_CASE("sandbox: a degraded wall is named in words, for the user and the model") {
     // "filesystem.write partial" was the banner's whole explanation. Each
     // load-bearing wall gets a phrase for the banner and a consequence for
@@ -559,6 +608,15 @@ TEST_CASE("sandbox: a degraded wall is named in words, for the user and the mode
     CHECK(ag::degraded_meaning(fsw).find(".git/hooks") != std::string::npos);
 #endif
     CHECK(ag::degraded_phrase(proc) == "other processes: visible");
+#if MAYA_OS_LINUX
+    // The namespaces that hide other processes are the ones that give a
+    // private /tmp, a localhost and unix sockets. The model was told "/tmp is
+    // fresh for each command" and "start a server and use it" on hosts where
+    // neither is true, so it is told here.
+    for (const char* fact : {"/tmp is the machine's own", "cannot listen on a port",
+                             "unix-domain sockets"})
+        CHECK(ag::degraded_meaning(proc).find(fact) != std::string::npos);
+#endif
     // Every phrase is plain words, never claybin's dotted name.
     for (const auto& w : {net, fsw, proc})
         CHECK(ag::degraded_phrase(w).find('.') == std::string::npos);
@@ -695,6 +753,65 @@ TEST_CASE("sandbox masks: a name the ANSI code page cannot represent does not ab
     CHECK_NOTHROW(odd_root_utf8 = xibe::util::path_utf8(odd_dir));
     CHECK(odd_root_utf8.find("\xC3\x9C" "bera") != std::string::npos);
 }
+
+#if MAYA_OS_LINUX || MAYA_OS_APPLE
+TEST_CASE("sandbox masks: a mask follows the file through a hard link and a rename") {
+    // On a host without a mount namespace a mask is "every entry of the
+    // directory but this one", recompiled per command from the names found.
+    // So `ln .env notes.txt` or `mv .env notes.txt` in one command made the
+    // secret readable in the next (run on such a host: the canary came back
+    // on stdout). The name is how a credential is recognised; the file is
+    // what stays masked.
+    namespace fs = std::filesystem;
+    agtest::TempDir tmp{"maskfollow"};
+    const auto root = tmp.path();
+    fs::create_directories(root / "svc");
+    { std::ofstream{root / ".env"} << "SECRET=1"; }
+    { std::ofstream{root / "svc" / "key.pem"} << "KEY"; }
+    { std::ofstream{root / "plain.txt"} << "x"; }
+
+    sandbox_cfg::Config cfg;
+    cfg.mask_scan_depth = 3;
+    auto masked = [&] { return sandbox_cfg::mask_paths(cfg, root.string(), {}); };
+    auto has = [](const std::vector<std::string>& m, const fs::path& p) {
+        return std::find(m.begin(), m.end(), p.string()) != m.end();
+    };
+
+    auto m = masked();
+    CHECK(has(m, root / ".env"));
+    CHECK_FALSE(has(m, root / "plain.txt"));
+
+    // A second name for the same file, in another directory.
+    fs::create_hard_link(root / ".env", root / "svc" / "notes.txt");
+    m = masked();
+    CHECK(has(m, root / ".env"));
+    CHECK(has(m, root / "svc" / "notes.txt"));
+    CHECK_FALSE(has(m, root / "plain.txt"));
+
+    // The masked name goes away; the link is all that is left, and no rule
+    // matches its name.
+    fs::remove(root / ".env");
+    m = masked();
+    CHECK(has(m, root / "svc" / "notes.txt"));
+
+    // A plain rename, never linked.
+    fs::rename(root / "svc" / "key.pem", root / "svc" / "k.txt");
+    m = masked();
+    CHECK(has(m, root / "svc" / "k.txt"));
+    CHECK(has(m, root / "svc" / "notes.txt"));
+
+    // Deleted for real: forgotten, so the inode's next owner is not masked.
+    fs::remove(root / "svc" / "k.txt");
+    fs::remove(root / "svc" / "notes.txt");
+    { std::ofstream{root / "svc" / "fresh.txt"} << "x"; }
+    m = masked();
+    CHECK_FALSE(has(m, root / "svc" / "fresh.txt"));
+    { std::ofstream{root / "svc" / "later.txt"} << "x"; }
+    m = masked();
+    CHECK_FALSE(has(m, root / "svc" / "later.txt"));
+    CHECK_FALSE(has(m, root / "svc" / "fresh.txt"));
+}
+#endif
 
 #if MAYA_OS_LINUX
 // ── the cgroup has to actually hold the guest ───────────────────────────

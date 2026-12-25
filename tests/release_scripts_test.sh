@@ -157,6 +157,44 @@ check "snap fetches the aarch64 binary on arm64" \
 check "snap render leaves no placeholder" '! grep -q "@[A-Z0-9_]*@" "$tmp/snap.yaml"'
 check "snap does not override TERM" '! grep -q "TERM:" "$tmp/snap.yaml"'
 
+# ---- .deb: the AppArmor profile for the sandbox ------------------------------
+# Ubuntu refuses user namespaces to a program with no profile allowing them,
+# and the sandbox is built from them. The package's scripts write that
+# profile, only where it applies and only if this AppArmor accepts it.
+if command -v ar >/dev/null 2>&1 && command -v md5sum >/dev/null 2>&1; then
+    printf '#!/bin/sh\necho xibe\n' > "$tmp/xibe-bin"; chmod +x "$tmp/xibe-bin"
+    sh "$src/packaging/deb/build.sh" 9.9.9 amd64 "$tmp/xibe-bin" "$tmp/deb" >/dev/null 2>&1
+    mkdir -p "$tmp/debx"
+    ( cd "$tmp/debx" && ar x "$tmp/deb/xibe_9.9.9_amd64.deb" && tar -xzf control.tar.gz )
+    check "deb carries postinst and postrm, executable" \
+        '[ -x "$tmp/debx/postinst" ] && [ -x "$tmp/debx/postrm" ]'
+    check "deb no longer asks for bubblewrap" '! grep -qi bubblewrap "$tmp/debx/control"'
+
+    # The scripts name real system paths; run copies with those under $tmp.
+    root="$tmp/aa"; mkdir -p "$root/etc/apparmor.d" "$root/bin"
+    for s in postinst postrm; do
+        sed -e "s|/etc/apparmor.d|$root/etc/apparmor.d|g" \
+            -e "s|/proc/sys/kernel/apparmor_restrict_unprivileged_userns|$root/sysctl|g" \
+            "$tmp/debx/$s" > "$root/$s"
+    done
+    prof="$root/etc/apparmor.d/xibe"
+    parser() { printf '#!/bin/sh\nexit %s\n' "$1" > "$root/bin/apparmor_parser"; chmod +x "$root/bin/apparmor_parser"; }
+    run() { PATH="$root/bin:$PATH" sh "$root/$1" "$2"; }
+
+    parser 0; run postinst configure
+    check "no profile where user namespaces are not restricted" '[ ! -e "$prof" ]'
+    : > "$root/sysctl"
+    parser 1; run postinst configure
+    check "a profile this AppArmor rejects is not left on disk" '[ ! -e "$prof" ]'
+    parser 0; run postinst configure
+    check "the profile lets /usr/bin/xibe create user namespaces" \
+        'grep -q "^profile xibe /usr/bin/xibe flags=(unconfined)" "$prof" && grep -q "^  userns," "$prof"'
+    run postrm remove
+    check "removing the package removes its profile" '[ ! -e "$prof" ]'
+    echo "mine" > "$prof"; run postinst configure; run postrm purge
+    check "a profile the user wrote is left alone" '[ "$(cat "$prof")" = mine ]'
+fi
+
 # ---- cut-release.sh asks the nightly ----------------------------------------
 # A scratch repo and a stand-in gh: only the nightly's verdict varies.
 if command -v git >/dev/null 2>&1; then

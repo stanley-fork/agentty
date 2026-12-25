@@ -23,8 +23,7 @@ url="https://github.com/xibe-ai/xibe"
 license=('MIT')
 depends=('glibc' 'gcc-libs' 'openssl' 'libnghttp2')
 makedepends=('git' 'cmake' 'ninja')
-optdepends=('bubblewrap: sandbox bash/diagnostics tool calls'
-            'openssh: for `xibe airgap`')
+optdepends=('openssh: for `xibe airgap`')
 provides=("$_pkgname" 'agentty')
 conflicts=("$_pkgname" 'agentty' 'agentty-git')
 replaces=('agentty-git')

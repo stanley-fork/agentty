@@ -471,7 +471,7 @@ The same shipped policy on a host with **no user namespaces** — Ubuntu
   syscall.filter         strong   seccomp-bpf: x86_64+i386 (x32 denied)
   resource.pids          strong   cgroup2 pids.max
   privilege.drop         strong   no_new_privs+empty bounding set
-  device.isolation       NONE     needs a mount namespace for a /dev allowlist
+  device.isolation       partial  landlock: dev nodes by name (no private devpts)
 ```
 
 What changes without namespaces, and what it costs:
@@ -491,14 +491,36 @@ What changes without namespaces, and what it costs:
   host) is the wall that catches a write there.
 - **Network goes through the same proxy**, which now listens on the host's
   loopback; landlock lets the command connect to that one port and nothing
-  else (UDP and ICMP too, on landlock abi 10+). Network **None** becomes a
-  landlock rule that refuses every TCP and UDP connection.
+  else. Landlock sees UDP from abi 10; below that the syscall filter refuses
+  datagram sockets, and ping sockets on every abi. A command cannot listen
+  on a port. Network **None** becomes a landlock rule that refuses every TCP
+  and UDP connection.
+- **The host's daemons are not reachable through their sockets.** Everything
+  on a desktop that takes commands listens on a unix socket: the session bus
+  (`systemd-run --user` starts any program, outside every wall here), tmux,
+  X11, a forwarded ssh agent. Landlock mediates a connect to one from abi 9.
+  There, sockets work inside the workspace and nowhere else: `/tmp` is the
+  machine's own on this host, so it keeps files, fifos and links and loses
+  the right to connect (`FileRights::shared_scratch`). Below abi 9 landlock
+  does not see the connect at all, so the syscall filter refuses to create a
+  unix socket; `socketpair` still works. The cost is real and stated to the
+  model: Python's `forkserver` start method (the default from 3.14) binds a
+  socket, so `multiprocessing` needs `fork` there.
+- **`/dev` is the same short list as with namespaces**, by name: `null`,
+  `zero`, `full`, `random`, `urandom`, `tty`, and `/dev/shm`. Not the user's
+  other terminals (`/dev/pts/N`), the camera or a security key, all of which
+  the same uid may open.
 - **Not available:** process isolation (the command can see your other
-  processes, though it cannot signal or ptrace them), a private `/dev`, a
-  fake hostname, a cgroup namespace.
+  processes, though it cannot signal or ptrace them), a private `/tmp` and
+  `/dev/shm` (other programs' files there are readable), a fake hostname, a
+  cgroup namespace.
 - If the kernel is too old to keep a promise (landlock below abi 4 for the
   network proxy, below abi 10 for network None), the command is **refused**
   with the reason — never run with the network open.
+
+Getting the namespaces back on Ubuntu takes one AppArmor profile, which the
+`.deb` installs (`packaging/deb/postinst`) and the
+[user guide](website/sandboxing.md) spells out for other installs.
 
 The same policy on macOS, where several do not — and the report is the only
 reason you would know which. This is real `sandbox_audit` output on darwin 24,

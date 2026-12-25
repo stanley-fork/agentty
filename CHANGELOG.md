@@ -5,6 +5,13 @@ All notable changes to xibe (called agentty up to 0.9.77). Versions follow [SemV
 ## [Unreleased]
 
 ### Changed
+- **Ubuntu gets the full sandbox from the `.deb`.** Ubuntu 23.10 and later
+  refuse user namespaces to a program with no AppArmor profile allowing
+  them, so xibe ran its commands in the weaker sandbox it keeps for such
+  hosts: a shared `/tmp`, no private network, other processes visible.
+  The package now installs the one-line profile Ubuntu itself ships for
+  Chrome and VS Code, and removes it when uninstalled. For other installs
+  the sandboxing guide has the profile to add.
 - **A release no longer waits for the Intel Mac build.** That binary takes
   up to four hours longer than the rest, and Homebrew, Scoop, AUR and
   winget all waited for it. It is built by its own workflow now: every
@@ -13,6 +20,50 @@ All notable changes to xibe (called agentty up to 0.9.77). Versions follow [SemV
   is done.
 
 ### Fixed
+- **Without user namespaces, a sandboxed command could reach the desktop's
+  own daemons.** On such a host (Ubuntu's default) the sandbox is built
+  from landlock, which until recently did not see a connection to a unix
+  socket. A command could talk to the session bus and have systemd start
+  any program outside the sandbox, or to a tmux server in `/tmp` and have
+  it run one. It could also open your other terminals in `/dev/pts`.
+  Sockets outside the project folder are now refused (all unix sockets on
+  kernels where landlock cannot tell them apart), `/dev` is the same short
+  list of devices a namespace sandbox has, and UDP is closed on kernels
+  where landlock only covers TCP.
+- **Without user namespaces, renaming a masked file unmasked it.**
+  `mv .env notes.txt` in one command and `cat notes.txt` in the next
+  printed the secret, and so did a hard link. A mask now follows the
+  file: any other name for a file xibe has masked is masked too, on every
+  host.
+- **`/tmp` in the sandbox holds what a temp folder holds.** Only plain
+  files and folders could be created there. A symlink, a fifo or a unix
+  socket was refused, so `python -m venv /tmp/v` failed, and so did every
+  `ProcessPoolExecutor` on Python 3.14, whose default way of starting
+  workers binds a socket in `/tmp`.
+- **A sandboxed command can open a terminal of its own.** `script`,
+  `expect`, tmux and tests that drive a program through a pty all failed
+  at the first call. Typing into a terminal from outside it stays blocked.
+- **`strace` and `gdb` work in the sandbox.** A debugger could attach to
+  the program it started and was then refused everything after that. It
+  still cannot touch a process outside the sandbox.
+- **Node scripts reach the network from the sandbox.** `fetch` and the
+  `http` modules ignore the proxy settings unless told otherwise, and the
+  sandbox has no other way out, so they failed with a DNS error. Node
+  22.21 and later are now told to use the proxy. `os.networkInterfaces()`
+  no longer throws either, which stopped dev servers such as Vite while
+  they printed their address.
+- **A site that never answers no longer hangs a sandboxed command.** One
+  stalled connection (`curl https://example.com:81`) held up every other
+  download in the same command, and the command then outlived its own
+  timeout by minutes while the proxy waited on it.
+- **The model is told what the sandbox really is on this machine.**
+  Without user namespaces it was still told that `/tmp` is fresh for each
+  command and that it can start a server on localhost. It is now told
+  that `/tmp` is shared, that a command cannot listen on a port, and where
+  unix sockets work. On every machine it is told when your git config
+  signs commits: the signing key is masked in the sandbox, so `git commit`
+  fails there, and the model now says so instead of retrying or committing
+  unsigned.
 - **Two xibes on one conversation: the second one's first message no
   longer erases the first one's.** xibe notices another process writing
   the same conversation by the size of its log, which it only knew after

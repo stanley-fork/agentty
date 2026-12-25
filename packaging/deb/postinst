@@ -1,0 +1,51 @@
+#!/bin/sh
+# xibe postinst: let xibe build its sandbox on Ubuntu.
+#
+# Ubuntu 23.10 and later refuse user namespaces to any program that has no
+# AppArmor profile allowing them (kernel.apparmor_restrict_unprivileged_userns).
+# xibe's sandbox is built from namespaces, in xibe's own process. Without
+# them it still confines commands (landlock + seccomp), but with a shared
+# /tmp, no private network and no process isolation, and xibe says so at
+# startup. This profile is the one line that gives it the rest, the same
+# way Ubuntu's own profiles do for Chrome and VS Code: the program stays
+# unconfined, and may create a user namespace.
+#
+# Only where it applies: the sysctl exists, and this AppArmor parses the
+# profile (3.x does not know `userns`). A profile that does not parse is
+# never left on disk, where it would fail apparmor.service on every boot.
+set -e
+
+profile=/etc/apparmor.d/xibe
+marker='# Installed by the xibe package.'
+
+if [ "${1:-}" = configure ] \
+   && [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ] \
+   && command -v apparmor_parser >/dev/null 2>&1 \
+   && [ -d /etc/apparmor.d ]; then
+    # Yours, not ours: leave it.
+    if [ -e "$profile" ] && ! grep -qF "$marker" "$profile" 2>/dev/null; then
+        exit 0
+    fi
+    tmp=$(mktemp)
+    cat > "$tmp" <<EOF
+$marker Removed with it; put your own rules in local/xibe.
+# xibe builds its command sandbox from user namespaces. See
+# https://xibe.ai/docs/sandboxing
+abi <abi/4.0>,
+include <tunables/global>
+
+profile xibe /usr/bin/xibe flags=(unconfined) {
+  userns,
+
+  include if exists <local/xibe>
+}
+EOF
+    if apparmor_parser --skip-kernel-load --skip-cache "$tmp" >/dev/null 2>&1; then
+        install -m 644 "$tmp" "$profile"
+        # Fails where AppArmor is off (a container build): the file is still
+        # right for the machine the image runs on.
+        apparmor_parser --replace "$profile" >/dev/null 2>&1 || true
+    fi
+    rm -f "$tmp"
+fi
+exit 0

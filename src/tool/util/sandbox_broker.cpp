@@ -30,24 +30,68 @@ namespace {
 
 #if MAYA_OS_LINUX
 
-// ptrace(2) requests we are willing to reason about. The rest are denied, not
-// because each is dangerous but because a supervisor that allows requests it
-// has not thought about is not a policy.
+// ptrace(2) requests we have reasoned about. The rest are denied, not because
+// each is dangerous but because a supervisor that allows requests it has not
+// thought about is not a policy.
 //
 // PTRACE_TRACEME is the interesting case: it is how a child ASKS to be traced
 // by its own parent, which is exactly what `strace prog` and a debugger-under-
 // test do. It grants the tracer no new authority -- the child is volunteering.
+//
+// THE REASONING FOR EVERYTHING BELOW ATTACH/SEIZE. There are two ways to
+// become a tracer: the target volunteers (TRACEME), or the tracer names it
+// (ATTACH, SEIZE), and decide() lets a guest name only itself and its own
+// descendants. Every other request works ONLY on a process the caller is
+// already tracing -- the kernel answers ESRCH otherwise -- so it can reach
+// nothing those two doors did not. Reading and writing the tracee's
+// registers and memory is what a debugger is; it is no escape, because the
+// tracee is inside the same box under the same filter, and since Linux 4.8
+// seccomp judges a syscall AFTER the tracer has had its chance to rewrite it.
+//
+// The list used to stop at nine, which let `strace` attach and then denied
+// PTRACE_INTERRUPT, its second call. Measured in the box: strace and gdb
+// could not run a program at all.
+//
+// Left out on purpose: PTRACE_SECCOMP_GET_FILTER / _GET_METADATA (they read
+// the filter back, and need CAP_SYS_ADMIN the guest does not have).
 [[nodiscard]] const char* ptrace_request_name(std::uint64_t req) {
     switch (req) {
         case PTRACE_TRACEME:     return "TRACEME";
         case PTRACE_ATTACH:      return "ATTACH";
         case PTRACE_SEIZE:       return "SEIZE";
+        case PTRACE_PEEKTEXT:    return "PEEKTEXT";
         case PTRACE_PEEKDATA:    return "PEEKDATA";
+        case PTRACE_PEEKUSER:    return "PEEKUSER";
+        case PTRACE_POKETEXT:    return "POKETEXT";
         case PTRACE_POKEDATA:    return "POKEDATA";
+        case PTRACE_POKEUSER:    return "POKEUSER";
         case PTRACE_CONT:        return "CONT";
+        case PTRACE_KILL:        return "KILL";
+        case PTRACE_SINGLESTEP:  return "SINGLESTEP";
+        case PTRACE_SYSCALL:     return "SYSCALL";
         case PTRACE_DETACH:      return "DETACH";
         case PTRACE_GETREGSET:   return "GETREGSET";
+        case PTRACE_SETREGSET:   return "SETREGSET";
         case PTRACE_SETOPTIONS:  return "SETOPTIONS";
+        case PTRACE_GETEVENTMSG: return "GETEVENTMSG";
+        case PTRACE_GETSIGINFO:  return "GETSIGINFO";
+        case PTRACE_SETSIGINFO:  return "SETSIGINFO";
+        case PTRACE_INTERRUPT:   return "INTERRUPT";
+        case PTRACE_LISTEN:      return "LISTEN";
+        case PTRACE_PEEKSIGINFO: return "PEEKSIGINFO";
+        case 0x420a:             return "GETSIGMASK";
+        case 0x420b:             return "SETSIGMASK";
+        case 0x420e:             return "GET_SYSCALL_INFO";
+        case 0x420f:             return "GET_RSEQ_CONFIGURATION";
+#if MAYA_CPU_X86_64
+        // The pre-regset register calls, which gdb still makes on x86.
+        case 12:                 return "GETREGS";
+        case 13:                 return "SETREGS";
+        case 14:                 return "GETFPREGS";
+        case 15:                 return "SETFPREGS";
+        case 25:                 return "GET_THREAD_AREA";
+        case 30:                 return "ARCH_PRCTL";
+#endif
         default:                 return "?";
     }
 }
@@ -362,6 +406,15 @@ Verdict decide(std::uint32_t nr, const std::uint64_t args[6],
         // from the inside. Allowed.
         if (request == PTRACE_TRACEME)
             return record("ptrace", std::move(detail), true);
+
+        // The one option that would matter: suspend the tracee's seccomp
+        // filter. The kernel wants CAP_SYS_ADMIN for it, which a guest never
+        // holds; refused here too so this policy does not depend on that.
+        // The options word is the data argument, a scalar.
+        constexpr std::uint64_t kSuspendSeccomp = 1ull << 21;   // PTRACE_O_SUSPEND_SECCOMP
+        if ((request == PTRACE_SETOPTIONS || request == PTRACE_SEIZE)
+            && (args[3] & kSuspendSeccomp) != 0)
+            return record("ptrace", detail + " O_SUSPEND_SECCOMP", false);
 
         // Everything else names a TARGET, and the target is a scalar, so this
         // is exactly the shape brokering is sound for.

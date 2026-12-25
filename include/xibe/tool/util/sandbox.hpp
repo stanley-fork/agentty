@@ -218,6 +218,11 @@ void set_disposable_run(bool on) noexcept;
 // Does each boxed command get a fresh /tmp and its own localhost (Linux)?
 [[nodiscard]] bool per_command_tmp() noexcept;
 
+// Does the user's global git config sign every commit (commit.gpgsign)? The
+// signing key is masked in the box, so `git commit` fails there, and the
+// model is told rather than left to add --no-gpg-sign on its own.
+[[nodiscard]] bool host_signs_commits();
+
 // A failed command's output that looks like the sandbox refused it, and the
 // note telling the model so. The note starts with kDenialTag on its own line.
 inline constexpr std::string_view kDenialTag = "[sandbox] ";

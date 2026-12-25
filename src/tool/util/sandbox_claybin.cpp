@@ -641,16 +641,25 @@ namespace {
     }
 #endif
 
-    // socket(): only the address families real tools use. AF_NETLINK reads
-    // the host's routes, links and addresses (the host netns is shared under
-    // Full), and AF_VSOCK reaches a hypervisor -- neither is something a
-    // build or a test needs. The family is arg 0, a 32-bit int.
+    // socket(): only the address families real tools use. AF_VSOCK reaches a
+    // hypervisor, and nothing a build or a test does needs it. The family is
+    // arg 0, a 32-bit int.
+    //
+    // AF_NETLINK depends on WHOSE network it would read. Where the box has
+    // its own namespace there is nothing of the host's in it, the box holds
+    // no capability to change it, and getifaddrs() is netlink: refused, Node's
+    // os.networkInterfaces() throws (so `vite` dies printing its URLs), Go's
+    // net.Interfaces() fails and `ip addr` prints nothing. Where the box
+    // shares the host's namespace (Ports, or no namespaces at all) netlink
+    // lists the host's links, routes and sockets, and stays refused.
 #if MAYA_OS_LINUX && (MAYA_CPU_X86_64 || MAYA_CPU_ARM64)
+    const bool own_netns = host().net_namespaces && p.net_mode != 2 /* Ports */;
     if (p.syscall_mode != 0) {
         static constexpr std::uint32_t kFamilies[] = {
             1,   // AF_UNIX
             2,   // AF_INET
             10,  // AF_INET6
+            16,  // AF_NETLINK (own namespace only: the span below stops short)
         };
 #if MAYA_CPU_X86_64
         constexpr clay::SysNr kSocket = 41;
@@ -658,7 +667,7 @@ namespace {
         constexpr clay::SysNr kSocket = 198;
 #endif
         sp.allow_arg32_only(kSocket, 0 /* family */,
-                            std::span<const std::uint32_t>{kFamilies},
+                            std::span<const std::uint32_t>{kFamilies, own_netns ? 4u : 3u},
                             clay::SysAction::errno_, 97 /* EAFNOSUPPORT */);
     }
 #endif
@@ -678,7 +687,7 @@ namespace {
     }
     if (p.syscall_mode != 0 && !p.wx_protect)
         for (auto nr : {192u /* mmap2 */, 125u /* mprotect */}) compat.drop_arg_rules(nr, 2);
-    if (p.syscall_mode != 0) profiles_i386::add_socket_families(compat);
+    if (p.syscall_mode != 0) profiles_i386::add_socket_families(compat, own_netns);
     // kill goes to the same broker as the native one. The broker reads the
     // call's audit arch and maps i386 kill (37) onto the native decision.
     if (p.broker && p.syscall_mode != 0) compat.notify(37 /* kill */);
@@ -1344,8 +1353,15 @@ SpawnResult spawn_argv(const Posture& p, const std::vector<std::string>& argv_in
             // both in envp means getenv finds the host's, which is first.
             if (posture_sets(p, key)) continue;
             // Under Full the box's proxy owns every proxy variable, the
-            // loopback exemption included (below).
-            if (p.net_mode == 0 /* Full */ && (key == "no_proxy" || key == "NO_PROXY")) continue;
+            // loopback exemption included (below). An inherited HTTPS_PROXY
+            // would sit FIRST in envp, so getenv returned the host's proxy:
+            // an address the box has no route to.
+            if (p.net_mode == 0 /* Full */) {
+                static constexpr std::string_view kProxyVars[] = {
+                    "no_proxy", "NO_PROXY", "http_proxy", "https_proxy", "HTTP_PROXY",
+                    "HTTPS_PROXY", "ALL_PROXY", "all_proxy", "NODE_USE_ENV_PROXY"};
+                if (std::ranges::find(kProxyVars, key) != std::end(kProxyVars)) continue;
+            }
             if (!box_env_keeps(key, p.env_scope, p.env_keep,
                                key.size() < kv.size() ? kv.substr(key.size() + 1)
                                                       : std::string_view{}))
@@ -1391,6 +1407,16 @@ SpawnResult spawn_argv(const Posture& p, const std::vector<std::string>& argv_in
                 bool have = false;
                 for (const auto& [ek, ev] : env) if (ek == k) { have = true; break; }
                 if (!have) env_store.push_back(std::string{k} + "=localhost,127.0.0.1,::1");
+            }
+            // Node reads none of the above unless told to: fetch(), http and
+            // https dial direct, and the box has no resolver to dial with, so
+            // every script that fetches died with EAI_AGAIN (measured:
+            // `node -e "fetch('https://example.com')"`). Node 22.21+/24+
+            // honour the proxy variables when this is set; older ones ignore it.
+            {
+                bool have = false;
+                for (const auto& [ek, ev] : env) if (ek == "NODE_USE_ENV_PROXY") { have = true; break; }
+                if (!have) env_store.push_back("NODE_USE_ENV_PROXY=1");
             }
         }
         envp.reserve(env_store.size() + 1);

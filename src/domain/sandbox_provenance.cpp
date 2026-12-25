@@ -20,7 +20,10 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cstdint>
 #include <filesystem>
+#include <iterator>
+#include <map>
 #include <span>
 #include <string>
 #include <vector>
@@ -29,6 +32,10 @@
 #include <sys/inotify.h>   // SweepWatch: change detection for the mask sweep
 #include <sys/ioctl.h>
 #include <unistd.h>
+#endif
+#if MAYA_OS_LINUX || MAYA_OS_APPLE
+#include <fcntl.h>         // AT_FDCWD, AT_SYMLINK_NOFOLLOW
+#include <sys/stat.h>      // a mask follows the file: dev + inode + birth
 #endif
 
 #include <maya/runtime.hpp>
@@ -409,6 +416,155 @@ void sweep(const std::filesystem::path& dir, int depth_left,
     }
 }
 
+#if MAYA_OS_LINUX || MAYA_OS_APPLE
+// ── a mask follows the FILE, not only its name ───────────────────────────
+//
+// The name rule answers "is this a credential?" once. After that the thing
+// being protected is the file, and a file has other ways to be reached:
+//
+//   ln .env notes.txt     a second name for the same bytes
+//   mv .env notes.txt     the same bytes under a name no rule matches
+//
+// With a mount namespace neither works on a masked file (the mask is a mount
+// point: EXDEV, EBUSY). Without one -- landlock only, Ubuntu 24.04's default
+// -- both do, because a rule there can only GRANT: the masked name is the one
+// entry of its directory left ungranted, and every command recompiles from the
+// names it finds. Measured on such a host: `mv .env e.txt` in one command,
+// `cat e.txt` in the next, and the secret was on stdout. (Moving it to another
+// directory the kernel refuses: that is a reparent that would add a right.)
+//
+// So the sweep remembers which files it masked for the life of the process,
+// and any other name it finds for one of them is masked too. A hard link the
+// user made before xibe started is caught the same way.
+//
+// A file is device + inode + BIRTH TIME. The inode alone is not an identity:
+// ext4 hands a deleted file's number to the next one created, so
+// `rm .env && echo hi > new.txt` would leave new.txt masked. Birth time
+// survives a rename and a link and differs for the newcomer. Where the
+// filesystem has none it is 0 on both sides, and the inode decides alone.
+struct FileId {
+    std::uint64_t dev = 0;
+    std::uint64_t ino = 0;
+    std::uint64_t born = 0;   // ns since the epoch; 0 when the fs does not say
+    friend auto operator<=>(const FileId&, const FileId&) = default;
+};
+
+// The identity of the REGULAR file at `path` (a symlink is not followed), and
+// whether it has more than one name.
+[[nodiscard]] bool file_id(const char* path, FileId& id, bool& linked) {
+#if MAYA_OS_LINUX
+    struct statx sx{};
+    if (::statx(AT_FDCWD, path, AT_SYMLINK_NOFOLLOW,
+                STATX_TYPE | STATX_INO | STATX_NLINK | STATX_BTIME, &sx) != 0)
+        return false;
+    if (!S_ISREG(sx.stx_mode)) return false;
+    id.dev = (static_cast<std::uint64_t>(sx.stx_dev_major) << 32) | sx.stx_dev_minor;
+    id.ino = sx.stx_ino;
+    id.born = (sx.stx_mask & STATX_BTIME)
+        ? static_cast<std::uint64_t>(sx.stx_btime.tv_sec) * 1'000'000'000ull + sx.stx_btime.tv_nsec
+        : 0;
+    linked = sx.stx_nlink > 1;
+#else
+    struct stat st{};
+    if (::lstat(path, &st) != 0 || !S_ISREG(st.st_mode)) return false;
+    id.dev = static_cast<std::uint64_t>(st.st_dev);
+    id.ino = static_cast<std::uint64_t>(st.st_ino);
+    id.born = static_cast<std::uint64_t>(st.st_birthtimespec.tv_sec) * 1'000'000'000ull
+        + static_cast<std::uint64_t>(st.st_birthtimespec.tv_nsec);
+    linked = st.st_nlink > 1;
+#endif
+    return true;
+}
+using MaskedIds = std::map<std::string, std::vector<FileId>>;   // workspace -> sorted ids
+
+maya::snapshot<MaskedIds>& masked_ids() {
+    static maya::snapshot<MaskedIds> s;
+    return s;
+}
+
+// Every regular file within the sweep's reach whose id is in `want` and whose
+// name no rule matches. Mirrors sweep()'s traversal: same depth, same skips,
+// no symlinks followed.
+void sweep_ids(const std::filesystem::path& dir, int depth_left,
+               const std::vector<FileId>& want, std::vector<std::string>& out,
+               std::vector<FileId>& found) {
+    std::error_code ec;
+    std::filesystem::directory_iterator it{
+        dir, std::filesystem::directory_options::skip_permission_denied, ec};
+    if (ec) return;
+    for (const auto& entry : it) {
+        std::error_code sec;
+        const auto name = xibe::util::path_utf8(entry.path().filename());
+        const bool link = entry.is_symlink(sec);
+        if (sec || link) continue;
+        if (entry.is_directory(sec) && !sec) {
+            if (depth_left > 0 && !never_walk(name))
+                sweep_ids(entry.path(), depth_left - 1, want, out, found);
+            continue;
+        }
+        if (is_masked_name(name)) continue;   // the name sweep has it
+        FileId id;
+        bool links = false;
+        if (!file_id(entry.path().c_str(), id, links)) continue;
+        if (!std::ranges::binary_search(want, id)) continue;
+        out.push_back(xibe::util::path_utf8(entry.path()));
+        found.push_back(id);
+    }
+}
+
+// Add to `paths` every other name of a file the sweep masks now or masked
+// earlier in this process.
+//
+// The extra walk stats every file, so it runs only when something calls for
+// it: a masked file with a second link, or one that is no longer where it
+// was. A workspace where neither ever happens pays one lstat per masked file.
+void follow_masked_files(const std::filesystem::path& root, int depth,
+                         std::vector<std::string>& paths) {
+    std::vector<FileId> now;
+    bool linked = false;
+    for (const auto& p : paths) {
+        FileId id;
+        bool links = false;
+        if (!file_id(p.c_str(), id, links)) continue;
+        now.push_back(id);
+        linked = linked || links;
+    }
+    std::ranges::sort(now);
+    now.erase(std::unique(now.begin(), now.end()), now.end());
+
+    const std::string key = xibe::util::path_utf8(root);
+    std::vector<FileId> before;
+    {
+        const auto all = masked_ids().load();
+        if (const auto it = all->find(key); it != all->end()) before = it->second;
+    }
+    std::vector<FileId> keep = now;
+    std::vector<FileId> moved;   // masked earlier, not under a masked name now
+    std::ranges::set_difference(before, now, std::back_inserter(moved));
+    if (linked || !moved.empty()) {
+        std::vector<FileId> want = now;
+        want.insert(want.end(), moved.begin(), moved.end());
+        std::ranges::sort(want);
+        std::vector<FileId> found;
+        sweep_ids(root, depth, want, paths, found);
+        // An id no name carries any more is a deleted file. Forget it: inode
+        // numbers are reused, and the next file to get this one is innocent.
+        keep.insert(keep.end(), found.begin(), found.end());
+        std::ranges::sort(keep);
+        keep.erase(std::unique(keep.begin(), keep.end()), keep.end());
+    }
+    if (keep == before) return;
+    masked_ids().update(
+        [](const MaskedIds& old, const std::string& k, const std::vector<FileId>& v) {
+            MaskedIds next = old;
+            if (v.empty()) next.erase(k);
+            else next[k] = v;
+            return next;
+        },
+        key, keep);
+}
+#endif
+
 // A fingerprint of the DIRECTORY SHAPE that `sweep` above traverses: the
 // mtime of every directory it would descend into, folded together.
 //
@@ -496,6 +652,23 @@ public:
         int pending = 0;
         if (::ioctl(fd_, FIONREAD, &pending) != 0 || pending != 0) return 0;
         return st->gen;
+    }
+
+    // Is the watch armed for exactly this sweep? Then quiet() == 0 means an
+    // entry came, went or moved, and the caller must sweep even if every
+    // directory mtime reads the same.
+    //
+    // They can. The mtime stamp assumes a change to a directory moves its
+    // mtime, and on tmpfs link(2) stamps the directory with the LINKED
+    // FILE's new ctime, which is the coarse clock unless that file was
+    // stat'ed since: two changes inside one tick left the directory's mtime
+    // where it was, and the sweep reused a list without the new name.
+    // (Kernels before 6.13 have only the coarse clock, for every change.)
+    // Found by the hard-link test failing every other run.
+    [[nodiscard]] bool armed(std::string_view root, int depth) const {
+        if (fd_ < 0) return false;
+        const auto st = state_.load();
+        return st->gen != 0 && st->root == root && st->depth == depth;
     }
 
     // Re-watch every dir dir_stamp visits under `root`. Returns the new
@@ -651,6 +824,7 @@ std::vector<std::string> mask_paths(const Config& cfg, std::string_view workspac
         const int depth = static_cast<int>(cfg.mask_scan_depth);
         std::vector<std::string> hits;
         bool done = false;
+        bool changed = false;   // the watch SAW a change: the stamp gets no say
 #if MAYA_OS_LINUX
         // Fast path: a quiet watch that vouches for exactly this sweep.
         if (const auto gen = sweep_watch_slot().watch.quiet(workspace, depth); gen != 0) {
@@ -659,6 +833,8 @@ std::vector<std::string> mask_paths(const Config& cfg, std::string_view workspac
                 hits = cur->paths;
                 done = true;
             }
+        } else {
+            changed = sweep_watch_slot().watch.armed(workspace, depth);
         }
 #endif
         if (!done) {
@@ -675,11 +851,15 @@ std::vector<std::string> mask_paths(const Config& cfg, std::string_view workspac
                 const std::uint64_t stamp =
                     dir_stamp(std::filesystem::path{workspace}, depth);
                 auto cur = cache.load();
-                if (cur->ws == workspace && cur->depth == depth && cur->stamp == stamp) {
+                if (!changed && cur->ws == workspace && cur->depth == depth
+                    && cur->stamp == stamp) {
                     hits = cur->paths;
                 } else {
                     Cache fresh;
                     sweep(std::filesystem::path{workspace}, depth, fresh.paths);
+#if MAYA_OS_LINUX || MAYA_OS_APPLE
+                    follow_masked_files(std::filesystem::path{workspace}, depth, fresh.paths);
+#endif
                     fresh.ws    = std::string{workspace};
                     fresh.depth = depth;
                     fresh.stamp = stamp;

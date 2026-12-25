@@ -29,7 +29,6 @@ KEYWORDS="-* ~amd64 ~arm64"
 
 # Optional runtime helpers.
 RDEPEND="
-	sys-apps/bubblewrap
 	net-misc/openssh
 "
 

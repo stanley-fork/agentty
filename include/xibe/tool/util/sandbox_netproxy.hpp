@@ -149,6 +149,11 @@ struct HttpRequest {
 };
 [[nodiscard]] HttpRequest parse_http_request(std::string_view head);
 
+// TESTS ONLY. Replace the address filter the dial applies (nullptr puts
+// is_blocked_address back), so a test can aim a real Proxy at a loopback
+// listener. Named for_test like the other seams; production never calls it.
+void set_dial_filter_for_test(bool (*blocked)(std::string_view) noexcept) noexcept;
+
 // A running proxy: owns the accept loop and its worker, joins on destruction.
 //
 // Construct it with the listener claybin handed back (it takes ownership) and

@@ -168,9 +168,7 @@ TEST_CASE("broker: an unhandled brokered syscall is denied") {
 
 TEST_CASE("broker: an unknown ptrace request is denied") {
     // Not because each unknown request is dangerous, but because a supervisor
-    // that allows requests it has not reasoned about is not a policy. There are
-    // ~40 ptrace requests and several (PTRACE_SETREGS, PTRACE_POKEUSER) rewrite
-    // a traced process's execution.
+    // that allows requests it has not reasoned about is not a policy.
     //
     // Checked with a target INSIDE our own group, because that is where the
     // first version of this policy was wrong: the target rule ran before the
@@ -178,6 +176,38 @@ TEST_CASE("broker: an unknown ptrace request is denied") {
     // allowed. "It is one of ours" is not a reason to permit an operation
     // nobody reasoned about.
     CHECK(ptrace_call(0xdead, kGuest) == br::Verdict::Deny);
+    // Reading the seccomp filter back is not a debugger's business.
+    CHECK(ptrace_call(0x420c /* PTRACE_SECCOMP_GET_FILTER */, kGuest) == br::Verdict::Deny);
+}
+
+TEST_CASE("broker: a debugger can drive the child it attached to") {
+    // The list of known requests stopped at nine, so strace attached (SEIZE)
+    // and was refused its next call, PTRACE_INTERRUPT; gdb lost at the first
+    // single step. Run in the box: neither could trace `true`. Every request
+    // here works only on a process the caller already traces, and the target
+    // rule still decides who that can be.
+    for (std::uint64_t req : {std::uint64_t{PTRACE_INTERRUPT}, std::uint64_t{PTRACE_LISTEN},
+                              std::uint64_t{PTRACE_SYSCALL}, std::uint64_t{PTRACE_SINGLESTEP},
+                              std::uint64_t{PTRACE_GETEVENTMSG}, std::uint64_t{PTRACE_GETSIGINFO},
+                              std::uint64_t{PTRACE_SETREGSET}, std::uint64_t{PTRACE_POKETEXT},
+                              std::uint64_t{PTRACE_PEEKUSER}, std::uint64_t{0x420e}}) {
+        CAPTURE(req);
+        CHECK(ptrace_call(req, kGuest) == br::Verdict::Allow);
+        // ...and never on a process outside the box, whatever the request.
+        CHECK(ptrace_call(req, 1) == br::Verdict::Deny);
+        CHECK(ptrace_call(req, 99999) == br::Verdict::Deny);
+    }
+}
+
+TEST_CASE("broker: a tracer cannot ask for its tracee's seccomp filter to be suspended") {
+    constexpr std::uint64_t kSuspendSeccomp = 1ull << 21;
+    const std::uint64_t seize[6] = {PTRACE_SEIZE, kGuest, 0, kSuspendSeccomp | 0x1, 0, 0};
+    const std::uint64_t opts[6] = {PTRACE_SETOPTIONS, kGuest, 0, kSuspendSeccomp, 0, 0};
+    const std::uint64_t plain[6] = {PTRACE_SETOPTIONS, kGuest, 0, 0x7f, 0, 0};
+    const auto nr = static_cast<std::uint32_t>(SYS_ptrace);
+    CHECK(br::decide(nr, seize, kGuest, kGroup, nullptr) == br::Verdict::Deny);
+    CHECK(br::decide(nr, opts, kGuest, kGroup, nullptr) == br::Verdict::Deny);
+    CHECK(br::decide(nr, plain, kGuest, kGroup, nullptr) == br::Verdict::Allow);
 }
 
 TEST_CASE("broker feed: only denials are recorded") {

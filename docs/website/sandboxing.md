@@ -350,7 +350,32 @@ There, `xibe run` also lets its own file tools read and write anywhere on the ma
 - A container you want walls inside: `--sandbox on`, or `XIBE_HOST_DISPOSABLE=0`.
 - `--no-network` keeps the sandbox, since it's the only way to take the network away.
 
-If your machine blocks a feature xibe needs, `--sandbox auto` runs unsandboxed and prints why, and `--sandbox on` refuses to start. On Linux, on a host that blocks unprivileged user namespaces, you can allow them: an AppArmor profile for `/usr/bin/bwrap` containing `userns,`, or `sudo sysctl -w kernel.unprivileged_userns_clone=1`. (claybin's default path doesn't need user namespaces, which is why it's tried first.) On macOS there's nothing to enable: seatbelt is always present.
+If your machine blocks everything xibe could build a sandbox from, `--sandbox auto` runs unsandboxed and prints why, and `--sandbox on` refuses to start. On macOS there's nothing to enable: seatbelt is always present.
+
+### Ubuntu: one profile for the full sandbox
+
+Ubuntu 23.10 and later don't let a program create user namespaces unless an AppArmor profile says it may. xibe still sandboxes commands there, with less: the startup line reads `other processes: visible (no user namespaces)`. Commands stay inside the project folder, secrets stay masked and the network still goes through the proxy. What's missing:
+
+- `/tmp` is the machine's own, not a fresh one per command
+- a command can't listen on a port, so a dev server or a test that starts one fails
+- unix sockets work only inside the project folder, or not at all on older kernels (Python's `multiprocessing` then needs the `fork` start method)
+- commands can see your other processes, though not signal them
+
+The `.deb` installs the profile for you. For any other install, add it once, with the path `command -v xibe` prints:
+
+```sh
+sudo tee /etc/apparmor.d/xibe >/dev/null <<'EOF'
+abi <abi/4.0>,
+include <tunables/global>
+profile xibe /home/YOU/.local/bin/xibe flags=(unconfined) {
+  userns,
+  include if exists <local/xibe>
+}
+EOF
+sudo apparmor_parser -r /etc/apparmor.d/xibe
+```
+
+It's the same profile Ubuntu ships for Chrome and VS Code: the program stays unconfined and may create a user namespace. Restart xibe and the startup line reads `sandbox: active (claybin)`.
 
 :::warn
 Running with `--workspace /` makes your whole filesystem the project folder, so there's nothing left to contain. xibe reports the sandbox as degraded. Keep the workspace scoped to your project.

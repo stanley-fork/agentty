@@ -473,6 +473,37 @@ void relax_wx_for_jit(claybin_backend::Posture& p, std::string_view cmd) {
     return id;
 }
 
+}  // namespace
+
+// Does the user's global git config sign every commit?
+//
+// Then `git commit` cannot work in the box, by design: the key is in ~/.ssh
+// or ~/.gnupg (masked) or behind an agent's socket (not there). Run in the
+// box with commit.gpgsign on: "Couldn't load public key ... failed to write
+// commit object". A model that is not told reads that as a broken repo, or
+// quietly adds --no-gpg-sign and makes the unsigned commit the config was
+// written to prevent. Global config only, like the identity: reading it runs
+// no program the repository names.
+bool host_signs_commits() {
+    struct Cache {
+        bool          valid = false;
+        std::uint64_t stamp = 0;
+        bool          signs = false;
+    };
+    static maya::snapshot<Cache> cache;
+    const std::uint64_t stamp = git_global_stamp();
+    if (auto cur = cache.load(); cur->valid && cur->stamp == stamp) return cur->signs;
+    auto r = run_argv_s({"git", "config", "--global", "--includes", "--type=bool",
+                         "--get", "commit.gpgsign"},
+                        256, std::chrono::seconds{2});
+    const bool signs = r.started && !r.timed_out && r.exit_code == 0
+        && std::string_view{r.output}.starts_with("true");
+    cache.store(Cache{.valid = true, .stamp = stamp, .signs = signs});
+    return signs;
+}
+
+namespace {
+
 // `<workspace>/.xibe/cache/git-identity`, holding only [user] name and
 // email, rewritten when it differs. Nullopt when the host has no global
 // identity or the file cannot be written.
@@ -1627,8 +1658,15 @@ bool toolchain_caches_on() noexcept {
 }
 
 bool per_command_tmp() noexcept {
-    return MAYA_OS_LINUX && detected_backend() == Backend::Claybin
-        && requested_mode() != Mode::Off;
+#if MAYA_OS_LINUX
+    // A fresh /tmp is a mount, and its own localhost a network namespace.
+    // Without them (Ubuntu 24.04's default) /tmp is the machine's and a
+    // command cannot listen at all, and the model used to be told otherwise.
+    return detected_backend() == Backend::Claybin && requested_mode() != Mode::Off
+        && claybin_backend::host().mount_namespaces && claybin_backend::host().net_namespaces;
+#else
+    return false;
+#endif
 }
 
 namespace { std::atomic<bool> g_files_unbounded{false}; }
@@ -1720,8 +1758,20 @@ std::string degraded_meaning(const DegradedWall& w) {
                           "); treat the network rules above as the policy even "
                           "where a connection gets through";
     if (w.wall == "process.isolation")
+#if MAYA_OS_LINUX
+        // The same missing namespaces take three more things with them, and
+        // a model that assumes them loses turns: a private /tmp, a localhost
+        // of the command's own, and unix sockets.
+        return "process isolation is unavailable on this host; commands can see "
+               "your other processes (ps, /proc), so do not inspect or signal them. "
+               "/tmp is the machine's own (shared, not fresh per command), a command "
+               "cannot listen on a port, and unix-domain sockets work only inside "
+               "the workspace, or not at all on older kernels (Python: use the "
+               "'fork' multiprocessing start method)";
+#else
         return "process isolation is unavailable on this host; commands can see "
                "your other processes (ps, /proc), so do not inspect or signal them";
+#endif
     if (w.wall == "filesystem.write")
 #if MAYA_OS_APPLE
         return none ? "write confinement is unavailable on this host; write only "

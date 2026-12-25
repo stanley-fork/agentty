@@ -5,15 +5,15 @@ Priority: optional
 Architecture: @ARCH@
 Maintainer: Ayush Bhat <tfeayush@gmail.com>
 Homepage: https://github.com/xibe-ai/xibe
-Recommends: bubblewrap, openssh-client
+Recommends: openssh-client
 Provides: agentty
 Replaces: agentty
 Conflicts: agentty
 Description: Blazing-fast Claude in your terminal
  xibe is a single-binary terminal client for Anthropic's Claude,
  written in C++26. Sub-millisecond cold start, sandboxed shell calls
- by default (via bubblewrap), and one-command SSH airgap for running
- the agent on hosts without direct internet access.
+ by default (built in, nothing to install), and one-command SSH airgap
+ for running the agent on hosts without direct internet access.
  .
  Drop-in alternative to claude-code with no Node, Python, or Electron
  runtime. Bring your own model: any provider API key, a local Ollama model,

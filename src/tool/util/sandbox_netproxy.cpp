@@ -17,6 +17,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstring>
 #include <vector>
 
@@ -434,6 +435,7 @@ void Proxy::stop(const maya::unlocked&) noexcept {}
 bool Proxy::running() const noexcept { return false; }
 std::uint64_t Proxy::refused() const noexcept { return 0; }
 std::uint64_t Proxy::served() const noexcept { return 0; }
+void set_dial_filter_for_test(bool (*)(std::string_view) noexcept) noexcept {}
 }  // namespace xibe::tools::util::sandbox::netproxy
 
 #else
@@ -465,23 +467,34 @@ int sock_stream(int family) {
 #endif
 }
 
-// Resolve `host` and return the first address that passes the filter, as a
-// connected socket. -1 on refusal or failure; `refused` says which.
+// TESTS ONLY: stands in for is_blocked_address in the dial, so a test can
+// aim the proxy at a loopback listener. Null in production.
+std::atomic<bool (*)(std::string_view) noexcept> g_dial_filter_for_test{nullptr};
+
+struct Addr {
+    sockaddr_storage ss{};
+    socklen_t len{0};
+    int family{0};
+};
+
+// Resolve `host` and return every address that passes the filter, in the
+// resolver's order. `any_blocked` is set when the filter dropped one.
 //
-// The dial uses the SAME sockaddr the filter checked, so there is no window
+// The dial uses the SAME sockaddrs the filter checked, so there is no window
 // in which a second lookup could return a different answer.
-int dial_filtered(const std::string& host, std::uint16_t port, bool& refused) {
-    refused = false;
+std::vector<Addr> resolve_filtered(const std::string& host, std::uint16_t port,
+                                   bool& any_blocked) {
+    any_blocked = false;
+    std::vector<Addr> out;
     addrinfo hints{};
     hints.ai_family = AF_UNSPEC;
     hints.ai_socktype = SOCK_STREAM;
     addrinfo* res = nullptr;
     const std::string svc = std::to_string(port);
     if (::getaddrinfo(host.c_str(), svc.c_str(), &hints, &res) != 0 || !res)
-        return -1;
+        return out;
 
-    int fd = -1;
-    bool any_blocked = false;
+    const auto filter = g_dial_filter_for_test.load(std::memory_order_relaxed);
     for (addrinfo* a = res; a; a = a->ai_next) {
         char txt[64]{};
         const void* src = nullptr;
@@ -492,20 +505,21 @@ int dial_filtered(const std::string& host, std::uint16_t port, bool& refused) {
         else
             continue;
         if (!::inet_ntop(a->ai_family, src, txt, sizeof txt)) continue;
-        if (is_blocked_address(txt)) {
+        if (filter ? filter(txt) : is_blocked_address(txt)) {
             any_blocked = true;
             AGT_LOG(Tool, Warn, "sandbox.proxy.refused", "host={} addr={} port={}",
                     host, txt, port);
             continue;
         }
-        const int s = sock_stream(a->ai_family);
-        if (s < 0) continue;
-        if (::connect(s, a->ai_addr, a->ai_addrlen) == 0) { fd = s; break; }
-        ::close(s);
+        if (a->ai_addrlen > sizeof(sockaddr_storage) || out.size() >= 16) continue;
+        Addr ad;
+        std::memcpy(&ad.ss, a->ai_addr, a->ai_addrlen);
+        ad.len = static_cast<socklen_t>(a->ai_addrlen);
+        ad.family = a->ai_family;
+        out.push_back(ad);
     }
     ::freeaddrinfo(res);
-    if (fd < 0 && any_blocked) refused = true;
-    return fd;
+    return out;
 }
 
 // Shared between the accept loop and the owner, so every field is atomic:
@@ -534,14 +548,26 @@ struct ProxyState {
 //
 // So each connection is a small state machine, and ONE poll drives all of
 // them plus the listener. The only blocking call left in the proxy is that
-// poll. `dial_filtered` is the exception and it is deliberate: it resolves a
-// name, which means it blocks, and a non-blocking resolver is a much bigger
+// poll. `resolve_filtered` is the exception and it is deliberate: it resolves
+// a name, which means it blocks, and a non-blocking resolver is a much bigger
 // thing than this file should contain. One connection's DNS lookup can stall
 // the others; its data never does.
+//
+// The CONNECT is not an exception. It used to be: a blocking connect() per
+// address, on this one thread. A destination that drops SYNs (`curl
+// https://example.com:81`) then held the thread for the kernel's two minutes
+// per address, every other fetch in the box waited behind it, and stop()
+// joined that thread -- so the tool call outlived its own timeout by as long
+// as the kernel kept retrying. Now a dial is a phase: the socket connects
+// non-blocking, the poll watches it, and each address gets kDialPerAddress.
+inline constexpr std::chrono::seconds kDialPerAddress{10};
+inline constexpr std::chrono::seconds kDialTotal{30};
+
 struct Conn {
     enum class Phase : std::uint8_t {
         greet,      // SOCKS5: reading the method list
         request,    // reading the SOCKS5 request / the HTTP head
+        dial,       // connecting to the upstream, one address at a time
         relay,      // both sides open, moving bytes
         done,
     };
@@ -556,6 +582,13 @@ struct Conn {
     std::string to_up;        // bytes queued for the upstream (the HTTP head)
     bool client_open{true};
     bool up_open{true};
+    // The dial: the addresses the filter passed, which one is in flight, and
+    // when to give up on it and on the whole attempt.
+    std::vector<Addr> cands;
+    std::size_t cand{0};
+    bool any_blocked{false};
+    std::chrono::steady_clock::time_point dial_deadline{};
+    std::chrono::steady_clock::time_point dial_give_up{};
 
     void close_all() {
         if (up >= 0) { ::close(up); up = -1; }
@@ -601,10 +634,105 @@ void set_nonblocking(int fd) {
     if (fl >= 0) ::fcntl(fd, F_SETFL, fl | O_NONBLOCK);
 }
 
+enum class Dial : std::uint8_t { pending, connected, failed };
+
+// Start connecting to the next candidate. `pending` leaves the socket in
+// c.up for the poll to watch; `failed` means every address is spent.
+Dial dial_next(Conn& c) {
+    const auto now = std::chrono::steady_clock::now();
+    while (c.cand < c.cands.size() && now < c.dial_give_up) {
+        const Addr& a = c.cands[c.cand++];
+        const int s = sock_stream(a.family);
+        if (s < 0) continue;
+        set_nonblocking(s);
+        if (::connect(s, reinterpret_cast<const sockaddr*>(&a.ss), a.len) == 0) {
+            c.up = s;
+            return Dial::connected;
+        }
+        if (errno == EINPROGRESS || errno == EINTR) {
+            c.up = s;
+            c.dial_deadline = std::min(now + kDialPerAddress, c.dial_give_up);
+            return Dial::pending;
+        }
+        ::close(s);
+    }
+    return Dial::failed;
+}
+
+// No upstream: tell the client which kind of no it was, and close.
+void dial_failed(Conn& c, bool refused, std::atomic<std::uint64_t>& refused_count) {
+    if (refused) refused_count.fetch_add(1, std::memory_order_relaxed);
+    std::string reply;
+    if (c.socks) {
+        // 0x02 = not allowed by ruleset, which is the honest code for
+        // a refusal; 0x05 = connection refused otherwise.
+        const char rep[10] = {'\x05', refused ? '\x02' : '\x05', '\x00', '\x01',
+                              0, 0, 0, 0, 0, 0};
+        reply.assign(rep, sizeof rep);
+    } else {
+        reply = refused
+            ? "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n"
+              "X-Xibe-Sandbox: host or address refused by the sandbox proxy\r\n\r\n"
+            : "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n";
+    }
+    bool open = true;
+    conn_flush(c.client, reply, open);
+    c.close_all();
+}
+
+// The upstream is connected: acknowledge and start relaying.
+void dial_connected(Conn& c) {
+    c.cands.clear();
+    std::string ack;
+    if (c.socks) {
+        const char ok[10] = {'\x05', '\x00', '\x00', '\x01', 0, 0, 0, 0, 0, 0};
+        ack.assign(ok, sizeof ok);
+    } else if (c.http_connect) {
+        ack = "HTTP/1.1 200 Connection established\r\n\r\n";
+    }
+    if (!ack.empty()) {
+        bool open = true;
+        conn_flush(c.client, ack, open);
+    }
+    // Anything the client pipelined behind the request belongs upstream.
+    c.to_up += c.in;
+    c.in.clear();
+    c.phase = Conn::Phase::relay;
+}
+
+void dial_settle(Conn& c, Dial d, std::atomic<std::uint64_t>& refused_count) {
+    switch (d) {
+        case Dial::pending:   c.phase = Conn::Phase::dial; return;
+        case Dial::connected: dial_connected(c); return;
+        case Dial::failed:    dial_failed(c, c.any_blocked, refused_count); return;
+    }
+}
+
 // Advance one connection as far as the bytes it has allow.
+// `up_revents` is what the poll said about c.up, which a dial reads.
 void conn_step(Conn& c, std::atomic<std::uint64_t>& refused_count,
-               const std::vector<std::string>& allow_hosts) {
+               const std::vector<std::string>& allow_hosts, short up_revents) {
     if (c.phase == Conn::Phase::done) return;
+
+    if (c.phase == Conn::Phase::dial) {
+        bool spent = false;
+        if (up_revents & (POLLOUT | POLLERR | POLLHUP)) {
+            int err = 0;
+            socklen_t len = sizeof err;
+            if (::getsockopt(c.up, SOL_SOCKET, SO_ERROR, &err, &len) == 0 && err == 0) {
+                dial_connected(c);
+                return;
+            }
+            spent = true;
+        } else if (std::chrono::steady_clock::now() >= c.dial_deadline) {
+            spent = true;
+        }
+        if (!spent) return;
+        ::close(c.up);
+        c.up = -1;
+        dial_settle(c, dial_next(c), refused_count);
+        return;
+    }
 
     if (!c.decided) {
         if (c.in.empty()) return;
@@ -674,59 +802,27 @@ void conn_step(Conn& c, std::atomic<std::uint64_t>& refused_count,
             c.in.clear();
         }
 
-        bool refused = false;
         // The NAME allowlist first, on the name the guest asked for: the
-        // address filter inside dial_filtered still runs after it, so an
+        // address filter inside resolve_filtered still runs after it, so an
         // allowed name that resolves to 10.0.0.1 is refused all the same.
         if (!host_allowed(host, allow_hosts)) {
-            refused = true;
-            c.up = -1;
             AGT_LOG(Tool, Warn, "sandbox.proxy.refused", "host={} port={} reason=not-allowlisted",
                     host, port);
-        } else {
-            c.up = dial_filtered(host, port, refused);
-        }
-        if (c.up < 0) {
-            if (refused) refused_count.fetch_add(1, std::memory_order_relaxed);
-            std::string reply;
-            if (c.socks) {
-                // 0x02 = not allowed by ruleset, which is the honest code for
-                // a refusal; 0x05 = connection refused otherwise.
-                const char rep[10] = {'\x05', refused ? '\x02' : '\x05', '\x00', '\x01',
-                                      0, 0, 0, 0, 0, 0};
-                reply.assign(rep, sizeof rep);
-            } else {
-                reply = refused
-                    ? "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n"
-                      "X-Xibe-Sandbox: host or address refused by the sandbox proxy\r\n\r\n"
-                    : "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n";
-            }
-            bool open = true;
-            conn_flush(c.client, reply, open);
-            c.close_all();
+            dial_failed(c, true, refused_count);
             return;
         }
-        set_nonblocking(c.up);
-
-        std::string ack;
-        if (c.socks) {
-            const char ok[10] = {'\x05', '\x00', '\x00', '\x01', 0, 0, 0, 0, 0, 0};
-            ack.assign(ok, sizeof ok);
-        } else if (c.http_connect) {
-            ack = "HTTP/1.1 200 Connection established\r\n\r\n";
-        }
-        if (!ack.empty()) {
-            bool open = true;
-            conn_flush(c.client, ack, open);
-        }
-        // Anything the client pipelined behind the request belongs upstream.
-        c.to_up += c.in;
-        c.in.clear();
-        c.phase = Conn::Phase::relay;
+        c.cands = resolve_filtered(host, port, c.any_blocked);
+        c.cand = 0;
+        c.dial_give_up = std::chrono::steady_clock::now() + kDialTotal;
+        dial_settle(c, dial_next(c), refused_count);
     }
 }
 
 }  // namespace
+
+void set_dial_filter_for_test(bool (*blocked)(std::string_view) noexcept) noexcept {
+    g_dial_filter_for_test.store(blocked, std::memory_order_relaxed);
+}
 
 struct Proxy::Impl {
     explicit Impl(std::vector<std::string> hosts)
@@ -799,8 +895,12 @@ bool Proxy::start(int listen_fd, std::vector<std::string> allow_hosts) {
                     fds.push_back(pollfd{c.client, cev, 0});
                     if (c.up >= 0) {
                         short uev = 0;
-                        if (c.up_open) uev |= POLLIN;
-                        if (!c.to_up.empty()) uev |= POLLOUT;
+                        if (c.phase == Conn::Phase::dial) {
+                            uev = POLLOUT;   // writable = the connect settled
+                        } else {
+                            if (c.up_open) uev |= POLLIN;
+                            if (!c.to_up.empty()) uev |= POLLOUT;
+                        }
                         fds.push_back(pollfd{c.up, uev, 0});
                     }
                 }
@@ -856,7 +956,8 @@ bool Proxy::start(int listen_fd, std::vector<std::string> allow_hosts) {
                         if (!conn_fill(c)) c.client_open = false;
                     }
                     if (c.phase != Conn::Phase::relay) {
-                        conn_step(c, st->refused, st->allow_hosts);
+                        const bool was_dialling = c.phase == Conn::Phase::dial;
+                        conn_step(c, st->refused, st->allow_hosts, ur);
                         if (c.phase == Conn::Phase::done) continue;
                         // A client that hung up before finishing its request
                         // has nothing more to say.
@@ -864,6 +965,9 @@ bool Proxy::start(int listen_fd, std::vector<std::string> allow_hosts) {
                             c.close_all();
                             continue;
                         }
+                        // `ur` described the socket that was connecting; the
+                        // relay reads the next poll's answer, not this one.
+                        if (was_dialling || c.phase == Conn::Phase::relay) continue;
                     }
                     if (c.phase != Conn::Phase::relay) continue;
 
