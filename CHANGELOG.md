@@ -26,6 +26,11 @@ All notable changes to xibe (called agentty up to 0.9.77). Versions follow [SemV
   is done.
 
 ### Fixed
+- **Background work reads right in a narrow terminal.** The composer kept
+  quiet about a running agent when its name didn't fit; it now shows a
+  short count (`↗ 2`). A card's `^D` hint is no longer cut in half, and the
+  Background list keeps `x stop`. A failed agent's card gives its reason
+  once, in full.
 - **A background subagent that finishes while the agent is busy is read at
   its next step.** Its report used to wait until the whole turn was over:
   on a long turn the agent worked on without the answer it had asked for,

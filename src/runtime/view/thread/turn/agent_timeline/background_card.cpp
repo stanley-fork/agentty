@@ -173,6 +173,18 @@ std::string background_departure(const ToolUse& tc) {
     return s;
 }
 
+std::string departure_in(std::string line, int cols) {
+    const auto cells = [](std::string_view s) {
+        return std::ranges::count_if(s, [](char c) { return (static_cast<unsigned char>(c) & 0xC0) != 0x80; });
+    };
+    if (cells(line) <= cols) return line;
+    const auto at = line.rfind(" \xc2\xb7 ^D");
+    if (at == std::string::npos) return line;
+    line.erase(at + std::string_view{" \xc2\xb7 ^D"}.size());
+    if (cells(line) > cols) line.erase(at);
+    return line;
+}
+
 std::string output_before_background(const ToolUse& tc) {
     const std::string_view out = card_output(tc);
     if (tc.name.value == "process_start") {

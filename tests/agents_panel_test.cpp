@@ -580,6 +580,7 @@ TEST_CASE("agents panel: the selection follows its agent across snapshots") {
 TEST_CASE("agents panel: narrow terminals keep the frame") {
     install_stub_deps();
     Model m = open_with(sample());
+    CHECK(has(frame(m, 56), "stop"));   // the arrows' hint goes first
     for (int w : {60, 80, 140}) {
         const auto f = frame(m, w);
         CHECK(has(f, "explorer"));
@@ -602,6 +603,13 @@ TEST_CASE("agents: the composer's chip counts working agents, keeps time, and tu
     if (std::getenv("XIBE_SHOW_FRAMES")) std::printf("%s\n", box.c_str());
     CHECK(has(box, "\xe2\x86\x97 2 agents"));   // ↗: one of them is in the background
     CHECK(has(box, "^D"));
+    // Work going on is never hidden for want of room: the chip gets short.
+    CHECK(cfg.agents_short == "2");
+    for (int w = 30; w <= 100; ++w) {
+        const auto narrow = maya::render_to_string(maya::Composer{cfg}.build(), w);
+        INFO("width " << w << "\n" << narrow);
+        CHECK(has(narrow, "\xe2\x86\x97 2"));
+    }
     // A working agent keeps a slow clock running even when nothing else moves.
     CHECK(app::subs_key(m1).agents_working);
 }

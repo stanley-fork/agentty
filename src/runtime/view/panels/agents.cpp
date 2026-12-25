@@ -511,10 +511,10 @@ Element agents_panel(const Model& m) {
     std::vector<Hint> keys;
     if (sel) keys.push_back({"Enter", "go inside", 5, role_brand_alt});
     if (job || hold) keys.push_back({"Enter", "all output", 5, role_brand_alt});
-    if (rows.size() > 1) keys.push_back({mark::updown, "select", 4});
+    if (rows.size() > 1) keys.push_back({mark::updown, "select", 3});
     if ((live && sel && !sel->background) || (hold && hold->movable))
         keys.push_back({"b", "background", 4, info});
-    if (live) keys.push_back({"x", p->confirm_stop ? "confirm stop" : "stop", 3, danger});
+    if (live) keys.push_back({"x", p->confirm_stop ? "confirm stop" : "stop", 4, danger});
     keys.push_back({"Esc", "close", 4});
     cfg.footer.push_back(key_hints(std::move(keys)));
 

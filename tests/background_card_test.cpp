@@ -188,6 +188,7 @@ TEST_CASE("bg card: an agent whose model call failed gives the whole reason") {
     INFO(f);
     CHECK(has(f, "Agent failed"));
     CHECK(has(f, "This model's maximum context length is 8192 tokens."));   // the header cut it
+    CHECK(f.find("HTTP 400") == f.rfind("HTTP 400"));   // once, in full
     CHECK(has(f, "grep"));
     check_no_model_text(f);
 }
@@ -322,6 +323,14 @@ TEST_CASE("bg card: a command left running isn't shown as done") {
     // Output that only mentions a session is a finished command.
     CHECK(ui::tool_event_status(done("shell", {{"command", "cat x"}}, "still running as background session proc-1"))
           == maya::AgentEventStatus::Done);
+}
+
+TEST_CASE("bg card: where it went never ends in half a key") {
+    const std::string line = "Started in the background as sa-2af20 \xc2\xb7 ^D to go inside";
+    CHECK(ui::departure_in(line, 80) == line);
+    CHECK(ui::departure_in(line, 45) == "Started in the background as sa-2af20 \xc2\xb7 ^D");
+    CHECK(ui::departure_in(line, 40) == "Started in the background as sa-2af20");
+    CHECK(ui::departure_in("no hint here", 5) == "no hint here");
 }
 
 TEST_CASE("bg card: polls and stops say how it stands and show only output") {

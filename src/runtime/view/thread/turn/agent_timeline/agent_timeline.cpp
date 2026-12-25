@@ -588,7 +588,9 @@ maya::AgentTimeline::Config agent_timeline_config(std::span<const ToolUse> tool_
             .trailer         = tc.name.value == "task" ? trailer_lines(tc)
                                                        : std::vector<maya::AgentTimelineEvent::TrailerLine>{},
             .origin          = background_origin(tc),
-            .departure       = background_departure(tc),
+            // (the card's frame, indent and mark take 14 columns)
+            .departure       = departure_in(background_departure(tc),
+                                            maya::have_render_context() ? maya::available_width() - 14 : 200),
         });
     }
 

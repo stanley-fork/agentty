@@ -367,6 +367,8 @@ maya::Composer::Config composer_config(const Model& m) {
     if (!cfg.agents.empty()) {
         if (any_background) cfg.agents_glyph = ui::mark::external;
         cfg.agents_key = "^D";
+        cfg.agents_short = std::to_string(ui::panel::agents::running(m.d.agents, /*background_only=*/false)
+                                          + ui::panel::agents::running_jobs(m.d.jobs));
     }
     // LOOP (/loop): armed → ⟳ chip + tinted border. `looping()` (not the raw
     // flag) so an armed-but-empty payload can't paint a loop that will

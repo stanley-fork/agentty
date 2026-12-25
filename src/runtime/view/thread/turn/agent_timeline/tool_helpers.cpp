@@ -1199,7 +1199,10 @@ std::string tool_timeline_detail(const ToolUse& tc) {
     }
     // A background job says "exit N" / "stopped by you" itself; its output is
     // the program's, not a tool error to quote a reason from.
-    if (tc.is_failed() && n != kBackgroundJob) {
+    // A background agent's card says why in full right under this row.
+    const bool said_below = n == "task" && tc.args.is_object() && tc.args.value("reported", false)
+                         && card_output(tc).contains("[subagent failed: ");
+    if (tc.is_failed() && n != kBackgroundJob && !said_below) {
         std::string reason = tool_failure_reason(tc);
         if (reason.empty()) reason = "failed";
         // Avoid a redundant "· failed · failed" if a base branch already said it.
