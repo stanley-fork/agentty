@@ -34,6 +34,11 @@ namespace xibe::ui {
 // its bytes land. Empty only when no path has been streamed at all yet.
 [[nodiscard]] std::string tool_path_arg(const ToolUse& tc);
 
+// A path as a person reads it: relative to the launch cwd, else "~/" under
+// home, else unchanged. The roots come from Model::env via the per-frame
+// publish (ui_live.hpp), never from the OS.
+[[nodiscard]] std::string pretty_path(std::string p);
+
 // Scrape the first string value for `key` out of a (possibly partial) JSON
 // document without parsing it — finds `"key"` then the next `: "..."`,
 // honouring backslash escapes and stopping at the closing quote (or the end

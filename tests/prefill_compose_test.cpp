@@ -354,6 +354,8 @@ TEST_CASE("local prefill notice") {
     const auto n = pf::local_prefill_notice(ollama, "gemma3:4b", xibe_cfg, false);
     check(n.find("gemma3:4b") != std::string::npos && n.find("Settings") != std::string::npos,
           "names the model and where to change it");
+    check(n.starts_with("Settings") && n.size() < 90,
+          "where to change it comes first and the line is short: a status row clips its end");
     check(pf::local_prefill_notice(ollama, "gemma3:4b", xibe_cfg, true).find("XIBE_PREFILL_PROFILE")
               != std::string::npos, "under a pin, names the pin");
     check(pf::local_prefill_notice(ollama, "gemma3:4b", local_cfg, false).empty(), "silent on local");

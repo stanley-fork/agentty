@@ -76,9 +76,10 @@ inline constexpr std::size_t kStreamTailLines = 64;
 // resembles a path.
 [[nodiscard]] std::string read_path_arg(const nlohmann::json& args);
 
-// Parse `## Matches in <path>` + `### L<start>-<end>` markers out of
-// xibe's grep output and accumulate (path → {start lines}) into out.
-void accumulate_grep_hits(std::string_view output, GrepHits& out);
+// One grep call's hits as (path → {line numbers}), added to `out`: the rows
+// the call's own pattern matches, and a block's first line where none can be
+// told card-side. The path is the one grep printed. In list_body.cpp.
+void accumulate_grep_hits(const ToolUse& tc, GrepHits& out);
 
 // The literal text a tool is pointing AT, for in-body highlighting:
 // `replace`/`rewrite_structural`'s `find`, `read_filter`/`grep`'s

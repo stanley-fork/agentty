@@ -202,22 +202,6 @@ namespace {
     return it != args.end() && it->is_boolean() ? it->get<bool>() : fallback;
 }
 
-// Relative to the launch cwd, else "~/" under home. The roots come from
-// Model::env via the per-frame publish (ui_live.hpp), never from the OS.
-std::string pretty_path(std::string p) {
-    if (p.empty()) return p;
-    const auto roots = xibe::ui_prefs::path_roots();
-    const std::string& cwd = roots.cwd;
-    if (!cwd.empty() && p.size() > cwd.size()
-        && p.compare(0, cwd.size(), cwd) == 0 && p[cwd.size()] == '/')
-        return p.substr(cwd.size() + 1);
-    const std::string& h = roots.home;
-    if (!h.empty() && p.size() > h.size() && p.compare(0, h.size(), h) == 0
-        && p[h.size()] == '/')
-        return std::string{"~/"} + p.substr(h.size() + 1);
-    return p;
-}
-
 // Parse the leading count out of a tool output that begins "Found N …"
 // (grep: "Found N matches across M files", glob: "Found N file(s):").
 // Returns -1 when the output doesn't match, so callers can fall back.

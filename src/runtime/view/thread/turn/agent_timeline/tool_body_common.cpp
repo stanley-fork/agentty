@@ -96,45 +96,6 @@ std::string read_path_arg(const nlohmann::json& args) {
     return {};
 }
 
-// Parse `## Matches in <path>` and `### L<start>-<end>` markers out of
-// xibe's grep tool output and accumulate (path → {start lines}) into
-// `out`. We use the BLOCK START line as a representative match anchor
-// — xibe's output groups matches with surrounding context, so the
-// individual match offsets aren't recoverable from the rendered body.
-// Block-start is good enough for the highlight_lines anchor; the user's
-// eye lands on the right region of the file.
-void accumulate_grep_hits(std::string_view output, GrepHits& out) {
-    constexpr std::string_view kPathTag  = "## Matches in ";
-    constexpr std::string_view kBlockTag = "### L";
-
-    std::string current_path;
-    std::size_t pos = 0;
-    while (pos < output.size()) {
-        const auto nl = output.find('\n', pos);
-        const auto end = (nl == std::string::npos) ? output.size() : nl;
-        const std::string_view line(output.data() + pos, end - pos);
-
-        if (line.starts_with(kPathTag)) {
-            current_path = std::string{line.substr(kPathTag.size())};
-        } else if (!current_path.empty() && line.starts_with(kBlockTag)) {
-            // Parse `### L<start>-<end>` — read digits up to '-' or end.
-            std::size_t i = kBlockTag.size();
-            int start = 0;
-            bool got = false;
-            while (i < line.size() && line[i] >= '0' && line[i] <= '9') {
-                start = start * 10 + (line[i] - '0');
-                ++i;
-                got = true;
-            }
-            if (got && start > 0)
-                out[current_path].insert(start);
-        }
-
-        if (nl == std::string::npos) break;
-        pos = nl + 1;
-    }
-}
-
 std::string args_match_needle(const nlohmann::json& args) {
     if (!args.is_object()) return {};
     // An explicit regex:true means the arg is a pattern, not a literal.

@@ -254,9 +254,7 @@ GrepHits collect_grep_hits(std::span<const ToolUse> tool_calls) {
     GrepHits out;
     for (const auto& tc : tool_calls) {
         if (tc.name.value != "grep") continue;
-        const std::string_view body = card_output(tc);
-        if (body.empty()) continue;
-        detail::accumulate_grep_hits(body, out);
+        detail::accumulate_grep_hits(tc, out);
     }
     return out;
 }

@@ -202,6 +202,19 @@ int word_right(std::string_view s, int pos) noexcept {
     return p;
 }
 
+// \r\n and a lone \r become \n; a text with no \r comes back as it was.
+static std::string unix_line_ends(std::string s) {
+    if (s.find('\r') == std::string::npos) return s;
+    std::string out;
+    out.reserve(s.size());
+    for (std::size_t i = 0; i < s.size(); ++i) {
+        if (s[i] != '\r') { out.push_back(s[i]); continue; }
+        out.push_back('\n');
+        if (i + 1 < s.size() && s[i + 1] == '\n') ++i;
+    }
+    return out;
+}
+
 // Could this paste be a dropped image path? A cheap lexical check only (one
 // trimmed line, not too long); the worker does the file reads. Keeps every
 // ordinary text paste synchronous.
@@ -961,7 +974,11 @@ Cmd composer_update(Model& m, msg::ComposerMsg cm) {
                             return insert_items(m, std::move(items), "<paste>");
                         }
                     }
-                    std::erase(body, '\r');
+                    // A later piece's line ends are line ends too. They were
+                    // erased here (only the first piece had them turned into
+                    // \n), so a long paste from a terminal that sends \r
+                    // came out with every line after the first read joined.
+                    body = unix_line_ends(std::move(body));
                     prev.line_count = std::ranges::count(body, '\n') + (!body.empty() && body.back() == '\n' ? 0 : 1);
                     prev.byte_count = body.size();
                     const bool image_text = m.d.persisted.paste.decode_text && armored_partial(body);
@@ -1093,11 +1110,16 @@ Cmd composer_update(Model& m, msg::ComposerMsg cm) {
 
             // Image-path paste: a single-line path naming a real image
             // file becomes an Image attachment. Checking that reads the
-            // file, so a paste that could be a path goes to a worker and
-            // comes back as ImagePathSniffed; if it was not an image, the
-            // reply re-sends the text here with path_checked set.
-            if (!e.path_checked && may_be_image_path(e.text))
-                return cmd::sniff_image_path(std::move(e.text));
+            // file, so it runs on a worker and comes back as
+            // ImagePathSniffed.
+            //
+            // The text goes in NOW, as a chip, and the reply swaps that
+            // chip for the image. It used to wait for the reply, and any
+            // single line with a '.' or a '/' in it qualifies: whatever
+            // arrived meanwhile (the next piece of the same paste, a key)
+            // landed in front of it. A long line and its newline came out
+            // as "[Pasted text · 1 B][Pasted: the line…]".
+            const bool sniff = !e.path_checked && may_be_image_path(e.text);
 
             // Empty paste (clipboard manager hiccup, terminal dropped
             // a binary clipboard) — nothing to do.
@@ -1118,21 +1140,7 @@ Cmd composer_update(Model& m, msg::ComposerMsg cm) {
             // mismatch leaves visible gaps between the user turn and
             // the assistant turn). Strip stray \r and convert \r-only
             // / \r\n to \n; pure-\n input is unchanged.
-            {
-                std::string norm;
-                norm.reserve(e.text.size());
-                for (std::size_t i = 0; i < e.text.size(); ++i) {
-                    char c = e.text[i];
-                    if (c == '\r') {
-                        norm.push_back('\n');
-                        if (i + 1 < e.text.size() && e.text[i + 1] == '\n')
-                            ++i;
-                    } else {
-                        norm.push_back(c);
-                    }
-                }
-                e.text = std::move(norm);
-            }
+            e.text = unix_line_ends(std::move(e.text));
 
             // A short one-line `/name args` pasted into an empty composer is
             // typed text, not a chip: it has to stay a command the menu and
@@ -1178,6 +1186,8 @@ Cmd composer_update(Model& m, msg::ComposerMsg cm) {
                 + (e.text.back() == '\n' ? 0 : 1);
 
             begin_edit(m.ui.composer);
+            // The worker gets the chip's own text, so its reply can find it.
+            Cmd sniffing = sniff ? cmd::sniff_image_path(e.text) : Cmd::none();
             Attachment att;
             att.kind       = Attachment::Kind::Paste;
             att.line_count = lines;
@@ -1208,7 +1218,9 @@ Cmd composer_update(Model& m, msg::ComposerMsg cm) {
             // text simply had text on the clipboard: say nothing.
             const bool terminal_can_do_images =
                 maya::ansi::env_supports_osc5522();
-            if (wanted_image && !terminal_can_do_images) {
+            // A paste that may be an image's path says nothing yet: the
+            // check is still out, as it was when the text waited for it.
+            if (wanted_image && !terminal_can_do_images && !sniff) {
                 // Reaching here means the terminal has no image dialect at
                 // all — the OSC 5522 branch is handled above by staying
                 // quiet, because a kitty that replied with text was simply
@@ -1221,7 +1233,7 @@ Cmd composer_update(Model& m, msg::ComposerMsg cm) {
                     std::chrono::seconds{9});
                 return toast;
             }
-            return Cmd::none();
+            return sniffing;
         },
         [&](ArmoredPasteStall& e) -> Cmd {
             // An image pasted as text stopped arriving. A later piece re-armed
@@ -1345,21 +1357,24 @@ Cmd composer_update(Model& m, msg::ComposerMsg cm) {
             return cmd::diagnose_clipboard(m.env.ssh);
         },
         [&](ImagePathSniffed& e) -> Cmd {
-            if (e.path.empty())
-                return composer_update(
-                    m, ComposerPaste{std::move(e.text), /*path_checked=*/true});
-            begin_edit(m.ui.composer);
-            Attachment att;
-            att.kind       = Attachment::Kind::Image;
-            att.path       = std::move(e.path);
-            att.media_type = std::move(e.media_type);
-            att.byte_count = e.body.size();
-            att.body.set_bytes(std::move(e.body));
-            std::size_t idx = m.ui.composer.attachments.size();
-            m.ui.composer.attachments.push_back(std::move(att));
-            auto placeholder = attachment::make_placeholder(idx);
-            m.ui.composer.text.insert(m.ui.composer.cursor, placeholder);
-            m.ui.composer.cursor += static_cast<int>(placeholder.size());
+            // Not an image: the text is already in, as the chip it is.
+            if (e.path.empty()) return Cmd::none();
+            // An image: the chip that holds this text becomes it, where it
+            // sits. Gone by now (deleted, sent, grown by more of the paste):
+            // then there is nothing to turn into an image.
+            auto& atts = m.ui.composer.attachments;
+            for (std::size_t i = atts.size(); i-- > 0;) {
+                auto& a = atts[i];
+                if (a.kind != Attachment::Kind::Paste || a.body.bytes() != e.text) continue;
+                if (m.ui.composer.text.find(attachment::make_placeholder(i)) == std::string::npos) continue;
+                a.kind       = Attachment::Kind::Image;
+                a.path       = std::move(e.path);
+                a.media_type = std::move(e.media_type);
+                a.line_count = 0;
+                a.byte_count = e.body.size();
+                a.body.set_bytes(std::move(e.body));
+                break;
+            }
             return Cmd::none();
         },
         [&](ClipboardRead& e) -> Cmd { return on_clipboard_read(m, e); },

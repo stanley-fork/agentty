@@ -19,6 +19,7 @@
 #include <string_view>
 #include <utility>
 
+#include "xibe/domain/ui_live.hpp"   // path_roots
 #include "xibe/runtime/view/palette.hpp"
 #include "xibe/runtime/view/thread/turn/agent_timeline/tool_args.hpp"
 
@@ -138,7 +139,13 @@ bool read_body(const ToolUse& tc,
         }
         if (grep_hits) {
             if (auto path = read_path_arg(tc.args); !path.empty()) {
-                if (auto it = grep_hits->find(path); it != grep_hits->end())
+                auto it = grep_hits->find(path);
+                // grep prints absolute paths; a read may name the file
+                // relative to where xibe was started.
+                if (it == grep_hits->end() && path.front() != '/')
+                    if (const auto cwd = xibe::ui_prefs::path_roots().cwd; !cwd.empty())
+                        it = grep_hits->find(cwd + "/" + (path.starts_with("./") ? path.substr(2) : path));
+                if (it != grep_hits->end())
                     out.highlight_lines = it->second;
             }
         }

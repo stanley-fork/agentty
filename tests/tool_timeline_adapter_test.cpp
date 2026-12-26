@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <limits>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -12,12 +13,14 @@
 #include "agtest.hpp"
 
 #include "xibe/domain/conversation.hpp"
+#include "xibe/domain/ui_live.hpp"   // publish_path_roots
 #include "xibe/runtime/model.hpp"
 #include "xibe/runtime/app/subscribe.hpp"
 #include "xibe/runtime/app/update.hpp"
 #include "xibe/runtime/app/update/internal.hpp"   // refresh_thinking_viewer
 #include "xibe/runtime/panel/tool_output.hpp"
 #include "xibe/runtime/view/panels.hpp"
+#include "xibe/runtime/view/thread/turn/agent_timeline/agent_timeline.hpp"
 #include "xibe/runtime/view/thread/turn/agent_timeline/tool_body_preview.hpp"
 #include "xibe/runtime/view/thread/turn/agent_timeline/tool_helpers.hpp"
 #include "xibe/runtime/view/thread/turn/agent_timeline/tool_args.hpp"
@@ -278,6 +281,143 @@ TEST_CASE("tool timeline adapter") {
             {{"pattern", "zzz"}});
         check(U::tool_body_preview_config(tc).kind == Kind::CodeBlock,
               "fenceless grep output falls back to code block");
+    }
+
+    // A grep card names files as a person reads them (relative to where xibe
+    // was started), and a later Read of one is pointed at the lines that
+    // matched, not at the first line of each context block.
+    {
+        xibe::ui_prefs::publish_path_roots({.cwd = "/work/proj", .home = "/home/u"});
+        auto grep = make_tool("grep",
+            A::ToolUse::Done{{}, {},
+                "Found 2 matches across 2 files.\n\n"
+                "## Matches in /work/proj/src/a.cpp\n\n"
+                "### fn foo \xe2\x80\xba L40-44\n```\n"
+                "int a;\nint b;\nexpire(now);\nint c;\nint d;\n```\n\n"
+                "## Matches in /home/u/notes.txt\n\n"
+                "### L7-8\n```\nnothing\nwill expire\n```\n"},
+            {{"pattern", "expire"}});
+        grep.id = xibe::ToolCallId{"g-rel"};
+        const auto body = U::tool_body_preview_config(grep);
+        check(body.text.find("src/a.cpp:42:expire(now);") == 0,
+              "grep row names the file relative to the launch dir: " + body.text);
+        check(body.text.find("~/notes.txt:8:will expire") != std::string::npos,
+              "a file under home reads ~/");
+        check(body.text.find("/work/proj") == std::string::npos, "no absolute prefix left");
+
+        const std::array calls{grep};
+        const auto hits = U::collect_grep_hits(calls);
+        const auto it = hits.find("/work/proj/src/a.cpp");
+        check(it != hits.end() && it->second == std::set<int>{42},
+              "the hit is the matching row (42), not the block's first line (40)");
+
+        // The read names the file relatively; the hits are still found.
+        auto read = make_tool("read",
+            A::ToolUse::Done{{}, {}, "    40\tint a;\n    41\tint b;\n    42\texpire(now);\n"},
+            {{"path", "src/a.cpp"}});
+        const auto rb = U::tool_body_preview_config(read, &hits);
+        check(rb.highlight_lines == std::set<int>{42}, "a relative read path finds the grep's hits");
+        xibe::ui_prefs::publish_path_roots({});
+    }
+    // Smart case, as the tool searched: an uppercase letter makes it exact.
+    {
+        auto tc = make_tool("grep",
+            A::ToolUse::Done{{}, {},
+                "## Matches in a.cpp\n\n### L1-2\n```\nsession.close();\nSession s;\n```\n"},
+            {{"pattern", "Session"}});
+        tc.id = xibe::ToolCallId{"g-case"};
+        const auto body = U::tool_body_preview_config(tc);
+        check(body.text == "a.cpp:2:Session s;\n", "only the exact-case row is a hit: " + body.text);
+    }
+    // A block with no row the card can tell is a hit still points at its start.
+    {
+        auto tc = make_tool("grep",
+            A::ToolUse::Done{{}, {}, "## Matches in a.cpp\n\n### L9-10\n```\nx\ny\n```\n"}, {});
+        tc.id = xibe::ToolCallId{"g-nopat"};
+        const std::array calls{tc};
+        const auto hits = U::collect_grep_hits(calls);
+        check(hits.count("a.cpp") && hits.at("a.cpp") == std::set<int>{9}, "no pattern: the block start");
+    }
+
+    // What the harness tells the model ahead of a command's output is not
+    // the command's output: the card starts at the output.
+    {
+        auto tc = make_tool("shell",
+            A::ToolUse::Done{{}, {},
+                "[reminder] shell detour #3 in a row. the tip below names the exact native call; make that call next.\n"
+                "tip: `git_diff` with `stat_only: true` does this directly.\n\n"
+                "```\n src/a.cpp | 2 ++\n```"},
+            {{"command", "git diff --stat"}});
+        const auto body = U::tool_body_preview_config(tc);
+        check(body.text == " src/a.cpp | 2 ++", "shell card drops the reminder and the tip: [" + body.text + "]");
+        // A command that prints "tip:" itself keeps it: that is inside the fence.
+        auto own = make_tool("shell",
+            A::ToolUse::Done{{}, {}, "```\ntip: run with --fix\n```"}, {{"command", "lint"}});
+        check(U::tool_body_preview_config(own).text == "tip: run with --fix", "a command's own tip stays");
+    }
+
+    // An edit's diff: the header row names the file, so the diff's own file
+    // row goes. Without a path in the call it stays, relative.
+    {
+        xibe::ui_prefs::publish_path_roots({.cwd = "/work/proj", .home = "/home/u"});
+        const std::string out =
+            "Edited /work/proj/src/a.cpp (1+ 1-):\n\n```diff\n"
+            "--- a//work/proj/src/a.cpp\n+++ b//work/proj/src/a.cpp\n"
+            "@@ -1,2 +1,2 @@\n-old\n+new\n ctx\n```\n";
+        auto named = make_tool("edit", A::ToolUse::Done{{}, {}, out}, {{"path", "/work/proj/src/a.cpp"}});
+        const auto nb = U::tool_body_preview_config(named);
+        check(nb.kind == Kind::GitDiff && nb.text.starts_with("@@ -1,2 +1,2 @@"),
+              "single-file edit: no file row under a header that names the file: " + nb.text);
+        auto patch = make_tool("apply_patch", A::ToolUse::Done{{}, {}, out}, {{"patch", "..."}});
+        const auto pb = U::tool_body_preview_config(patch);
+        check(pb.text.starts_with("--- a/src/a.cpp\n+++ b/src/a.cpp\n@@"),
+              "no path in the call: the file row stays, relative: " + pb.text);
+        // A removed line that starts with "-- " is content, not a file row.
+        const std::string sql =
+            "```diff\n@@ -1,2 +1,2 @@\n--- old comment\n+++ new comment\n ctx\n```\n";
+        auto s = make_tool("edit", A::ToolUse::Done{{}, {}, sql}, {{"path", "/work/proj/q.sql"}});
+        check(U::tool_body_preview_config(s).text.find("--- old comment\n+++ new comment") != std::string::npos,
+              "a '-- ' line that was removed stays in the diff");
+        // Blank context after the change says nothing; before it, the hunk
+        // header's line numbers count from it, so it stays.
+        const std::string blanks =
+            "```diff\n@@ -3,5 +3,6 @@\n \n keep\n+new\n \n \n@@ -20,2 +21,2 @@\n-a\n+b\n\n```\n";
+        auto bl = make_tool("edit", A::ToolUse::Done{{}, {}, blanks}, {{"path", "/work/proj/x"}});
+        check(U::tool_body_preview_config(bl).text == "@@ -3,5 +3,6 @@\n \n keep\n+new\n@@ -20,2 +21,2 @@\n-a\n+b",
+              "trailing blank context rows of each hunk are dropped: [" + U::tool_body_preview_config(bl).text + "]");
+        xibe::ui_prefs::publish_path_roots({});
+    }
+
+    // Tool output "collapsed": a call is one bare row, running or done. Only
+    // a failure keeps something under it.
+    {
+        auto prefs = xibe::ui_prefs::Prefs{};
+        prefs.tool_output = xibe::ui_prefs::ToolOutput::Collapsed;
+        xibe::ui_prefs::publish(prefs);
+        std::vector<A::ToolUse> calls;
+        calls.push_back(make_tool("grep",
+            A::ToolUse::Done{{}, {}, "## Matches in a.cpp\n\n### L1-1\n```\nfoo\n```\n"}, {{"pattern", "foo"}}));
+        calls.push_back(make_tool("read",
+            A::ToolUse::Done{{}, {}, "     1\tfoo\n     2\tbar\n"}, {{"path", "a.cpp"}}));
+        calls.push_back(make_tool("shell",
+            A::ToolUse::Running{{}, "building...\n"}, {{"command", "make"}}));
+        calls.push_back(make_tool("shell",
+            A::ToolUse::Failed{{}, {}, "make: *** no rule"}, {{"command", "make x"}}));
+        const auto cfg = U::agent_timeline_config(calls, 0, maya::Color::slot(maya::ThemeSlot::Muted));
+        REQUIRE(cfg.events.size() == 4);
+        for (std::size_t i = 0; i < 4; ++i) {
+            const auto& ev = cfg.events[i];
+            const auto& body = ev.body_shared ? *ev.body_shared : ev.body;
+            check(ev.bare, "collapsed: no panel around call " + std::to_string(i));
+            if (i < 3)
+                check(body.kind == Kind::None && body.highlight_lines.empty(),
+                      "collapsed: nothing under call " + std::to_string(i));
+            else
+                check(visible(body), "collapsed: a failure keeps its reason");
+        }
+        xibe::ui_prefs::publish(xibe::ui_prefs::Prefs{});
+        const auto normal = U::agent_timeline_config(calls, 0, maya::Color::slot(maya::ThemeSlot::Muted));
+        check(!normal.events[0].bare, "preview: calls keep their panel");
     }
 
     // process_* share bash's terminal-output body (tail window, structured

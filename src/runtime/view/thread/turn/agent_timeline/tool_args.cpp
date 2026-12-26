@@ -4,6 +4,7 @@
 // (widget render) can link against it without dragging widget headers.
 
 #include "xibe/runtime/view/thread/turn/agent_timeline/tool_args.hpp"
+#include "xibe/domain/ui_live.hpp"   // path_roots: the launch cwd and home
 #include "xibe/tool/bg_notice.hpp"
 #include <maya/core/anim_clock.hpp>   // anim_now: the frame clock
 
@@ -14,6 +15,20 @@
 #include <string_view>
 
 namespace xibe::ui {
+
+std::string pretty_path(std::string p) {
+    if (p.empty()) return p;
+    const auto roots = xibe::ui_prefs::path_roots();
+    const std::string& cwd = roots.cwd;
+    if (!cwd.empty() && p.size() > cwd.size()
+        && p.compare(0, cwd.size(), cwd) == 0 && p[cwd.size()] == '/')
+        return p.substr(cwd.size() + 1);
+    const std::string& h = roots.home;
+    if (!h.empty() && p.size() > h.size() && p.compare(0, h.size(), h) == 0
+        && p[h.size()] == '/')
+        return std::string{"~/"} + p.substr(h.size() + 1);
+    return p;
+}
 
 std::string safe_arg(const nlohmann::json& args, const char* key) {
     if (!args.is_object()) return {};
@@ -143,6 +158,17 @@ std::string strip_bash_output_fence(std::string_view s) {
     };
     drop_trailer("\n\n[elapsed:");
     drop_trailer("\n\n[output truncated");
+
+    // What the harness says to the model ahead of the output: the shell
+    // detour reminder and the `tip:` naming the native tool. Both sit before
+    // the fence, one line each. They are advice about tool choice, and a
+    // person reading the card took them for the command's first line.
+    for (;;) {
+        if (!sv.starts_with("tip: ") && !sv.starts_with("[reminder] ")) break;
+        const auto nl = sv.find('\n');
+        sv.remove_prefix(nl == std::string_view::npos ? sv.size() : nl + 1);
+        while (!sv.empty() && (sv.front() == '\n' || sv.front() == '\r')) sv.remove_prefix(1);
+    }
 
     auto fence = sv.find("```");
     if (fence == std::string_view::npos) return std::string{sv};

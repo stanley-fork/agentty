@@ -22,8 +22,40 @@ All notable changes to xibe (called agentty up to 0.9.77). Versions follow [SemV
 - **An idle xibe sleeps.** Those watchers woke two dozen times a second for
   nothing. They now wake only when there is something to show, and so does a
   call waiting on a subagent, which checked for Esc ten times a second.
+- **Tool cards say less that you already know.** A Grep card names files
+  relative to where you started xibe (it listed absolute paths, which was
+  mostly prefix), and an Edit card no longer repeats the file's full path
+  under a header that names it.
+- **Tool output "collapsed" is one line per call** (Settings › Appearance).
+  It promised just the header and kept leftovers: a grep still listed every
+  match, a read showed two rows of markers, an edit a blank row, and each
+  call sat in a three-row box. A call is now a single row (status, tool,
+  time, what it ran) with no box around it; a failure keeps its reason
+  under the row. The everyday fix used as a measure (three lookups, an
+  edit, two commands) takes 23 rows where it took 45.
 
 ### Fixed
+- **A Shell card starts at the command's output.** The advice xibe gives the
+  model about tool choice (`tip: …`, the shell-detour reminder) was shown as
+  the first lines of the card, ahead of what the command printed.
+- **A Read card points at the lines a Grep matched.** It marked the first
+  line of each context block instead (two lines above the match by
+  default), skipped matches inside a named function altogether, and missed
+  the file when the read named it by a relative path. The row now reads
+  `grep matches: lines 42, 61`; `matches: 1` looked like a count.
+- **Text pasted as one long line keeps its place.** A single-line paste with
+  a `.` or `/` in it waited for a background check (is this the path of an
+  image?) before it appeared, so whatever came next landed in front of it:
+  in a terminal without bracketed paste, a long line and its newline came
+  out as two chips in the wrong order. The text goes in at once and becomes
+  the image in place if it turns out to be one.
+- **A long paste without bracketed paste keeps its line breaks.** From a
+  terminal that sends carriage returns, every line after the first read of
+  the paste was joined to the one before it.
+- **The local-model hint fits the status row.** It ended in "Settings → …"
+  on any terminal under 125 columns, cutting off the one thing it was there
+  to say. It now leads with where to go (`Settings → Prefill → Profile:
+  Local …`).
 - **Quitting over a slow connection no longer types `^[[0n` at your shell.**
   xibe waited 8 ms for the terminal's last answers before it let go of the
   terminal; over ssh they often take longer, and arrived at the prompt

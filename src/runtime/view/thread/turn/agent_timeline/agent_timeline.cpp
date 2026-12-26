@@ -439,11 +439,25 @@ maya::AgentTimeline::Config agent_timeline_config(std::span<const ToolUse> tool_
         // introduce (and only on the second render, which is worse).
         const auto tool_out = xibe::ui_prefs::current().tool_output;
         const auto apply_tool_output =
-            [tool_out](maya::ToolBodyPreview::Config c) {
+            [tool_out, &tc](maya::ToolBodyPreview::Config c) {
                 switch (tool_out) {
                     case xibe::ui_prefs::ToolOutput::Collapsed:
                         // Header only. The card still says WHAT ran and
                         // whether it failed; the body is what goes.
+                        // That means no body at all, while the call runs
+                        // and after: zeroing the windows left each kind its
+                        // own leftovers (grep showed every match, a read
+                        // "matches" and "⋯ 11 more", an edit a blank row),
+                        // and a body that goes away when the call ends
+                        // would change the card's height at the seam. A
+                        // failure keeps its reason, and the todo list is
+                        // the card.
+                        if (!tc.is_failed()
+                            && c.kind != maya::ToolBodyPreview::Kind::TodoList) {
+                            c.kind = maya::ToolBodyPreview::Kind::None;
+                            c.highlight_lines.clear();
+                            c.footer.clear();
+                        }
                         c.code_head = c.code_tail = 0;
                         c.bash_tail = c.read_head = 0;
                         c.show_all  = false;
@@ -497,6 +511,9 @@ maya::AgentTimeline::Config agent_timeline_config(std::span<const ToolUse> tool_
               .add(std::string_view{tc.id.value})
               .add(static_cast<std::uint64_t>(tc.status.index()))
               .add(static_cast<std::uint64_t>(tc.output().size()))
+              // Collapsed draws the call another way (one bare row), so the
+              // cells kept under one setting are not the other's.
+              .add(static_cast<std::uint64_t>(tool_out))
               .add(static_cast<std::uint64_t>(body_ref.highlight_lines.size()));
             for (int hl : body_ref.highlight_lines)
                 kb.add(static_cast<std::uint64_t>(hl));
@@ -591,6 +608,8 @@ maya::AgentTimeline::Config agent_timeline_config(std::span<const ToolUse> tool_
             // (the card's frame, indent and mark take 14 columns)
             .departure       = departure_in(background_departure(tc),
                                             maya::have_render_context() ? maya::available_width() - 14 : 200),
+            // Collapsed: one line per call, no panel.
+            .bare            = tool_out == xibe::ui_prefs::ToolOutput::Collapsed,
         });
     }
 

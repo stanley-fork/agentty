@@ -402,38 +402,67 @@ TEST_CASE("composer slash: a missing prompt argument is a toast, not a send") {
     }
 }
 
-// A paste that could be a dropped image path goes to a worker (the check reads
-// the file); anything else pastes in place. The reply is handled either way.
+// A paste that could be a dropped image path is checked on a worker (the
+// check reads the file). The text is in the box meanwhile, as a chip; the
+// reply turns that chip into the image, or leaves it.
 TEST_CASE("composer paste: image paths are checked off the fold") {
     using xibe::ComposerPaste;
     using xibe::ImagePathSniffed;
+    using K = xibe::Attachment::Kind;
     {
         Model m;
         (void)composer_update(m, ComposerPaste{"hello world"});
         REQUIRE(m.ui.composer.attachments.size() == 1);   // pasted in place
-        CHECK(m.ui.composer.attachments[0].kind
-              == xibe::Attachment::Kind::Paste);
+        CHECK(m.ui.composer.attachments[0].kind == K::Paste);
     }
     {
         Model m;
         Cmd c = composer_update(m, ComposerPaste{"/tmp/shot.png"});
         CHECK_FALSE(c.is_none());          // the sniff task
-        CHECK(m.ui.composer.attachments.empty());   // nothing pasted yet
-        // Not an image: the text goes in as an ordinary paste.
+        REQUIRE(m.ui.composer.attachments.size() == 1);   // and the chip, now
+        // Not an image: nothing changes.
+        const std::string before = m.ui.composer.text;
         (void)composer_update(m, ImagePathSniffed{.text = "/tmp/shot.png"});
         REQUIRE(m.ui.composer.attachments.size() == 1);
-        CHECK(m.ui.composer.attachments[0].kind
-              == xibe::Attachment::Kind::Paste);
+        CHECK(m.ui.composer.attachments[0].kind == K::Paste);
+        CHECK(m.ui.composer.text == before);
     }
     {
+        // An image: the same chip, where it sits, becomes the image.
         Model m;
+        (void)composer_update(m, ComposerPaste{"/tmp/a.png"});
+        const std::string before = m.ui.composer.text;
         (void)composer_update(m, ImagePathSniffed{
             .text = "/tmp/a.png", .path = "/tmp/a.png",
             .media_type = "image/png", .body = "\x89PNG...."});
         REQUIRE(m.ui.composer.attachments.size() == 1);
-        CHECK(m.ui.composer.attachments[0].kind
-              == xibe::Attachment::Kind::Image);
+        CHECK(m.ui.composer.attachments[0].kind == K::Image);
         CHECK(m.ui.composer.attachments[0].media_type == "image/png");
+        CHECK(m.ui.composer.text == before);
+    }
+    {
+        // What arrives while the check is out lands AFTER the paste. The
+        // text used to wait for the reply, so a long line's newline (the
+        // next piece of an unbracketed paste) came out in front of it, as a
+        // chip of its own.
+        Model m;
+        (void)composer_update(m, ComposerPaste{"see src/auth.cpp for the bug"});
+        (void)composer_update(m, ComposerPaste{"\r", /*path_checked=*/true, /*literal=*/false,
+                                               /*continues_paste=*/true});
+        (void)composer_update(m, ImagePathSniffed{.text = "see src/auth.cpp for the bug"});
+        REQUIRE(m.ui.composer.attachments.size() == 1);   // one paste, one chip
+        CHECK(m.ui.composer.attachments[0].body.bytes() == "see src/auth.cpp for the bug\n");
+    }
+    {
+        // The chip is gone by the time the reply comes: no image appears.
+        Model m;
+        (void)composer_update(m, ComposerPaste{"/tmp/a.png"});
+        m.ui.composer.text.clear();
+        m.ui.composer.cursor = 0;
+        (void)composer_update(m, ImagePathSniffed{
+            .text = "/tmp/a.png", .path = "/tmp/a.png",
+            .media_type = "image/png", .body = "\x89PNG...."});
+        CHECK(m.ui.composer.attachments[0].kind == K::Paste);
     }
 }
 

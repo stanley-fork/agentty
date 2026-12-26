@@ -16,11 +16,82 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 #include "xibe/runtime/view/palette.hpp"
 #include "xibe/runtime/view/thread/turn/agent_timeline/tool_args.hpp"
 
 namespace xibe::ui::detail {
+
+namespace {
+
+// The `--- a/X` / `+++ b/X` rows of a diff, which the card draws as a file
+// row. When the card's header already names the one file (`header_names_it`)
+// the pair goes; otherwise each file keeps its row, with the path as a header
+// would show it rather than absolute. A pair counts only when a hunk header
+// follows it, so a removed line that happens to start with "-- " stays a
+// removed line.
+//
+// Blank context lines at the END of a hunk go too: they are the empty lines
+// that happened to follow the change, and each took a row to say nothing.
+// (Leading ones stay: the hunk header's line numbers count from them.)
+std::string tidy_file_rows(std::string_view diff, bool header_names_it) {
+    std::vector<std::string_view> lines;
+    for (std::size_t p = 0; p <= diff.size();) {
+        auto e = diff.find('\n', p);
+        if (e == std::string_view::npos) e = diff.size();
+        lines.push_back(diff.substr(p, e - p));
+        p = e + 1;
+    }
+    const auto is_pair = [&](std::size_t i) {
+        return i + 2 < lines.size() && lines[i].starts_with("--- ")
+            && lines[i + 1].starts_with("+++ ") && lines[i + 2].starts_with("@@");
+    };
+    std::size_t files = 0;
+    for (std::size_t i = 0; i < lines.size(); ++i) files += is_pair(i);
+    std::vector<bool> drop(lines.size(), false);
+    {
+        bool tail = true;   // walking up from a hunk's last line
+        for (std::size_t i = lines.size(); i-- > 0;) {
+            if (lines[i].starts_with("@@")) { tail = true; continue; }
+            if (is_pair(i) || (i > 0 && is_pair(i - 1))) continue;
+            if (tail && (lines[i].empty() || lines[i] == " ")) drop[i] = true;
+            else tail = false;
+        }
+    }
+    const auto shown = [](std::string_view row) {
+        std::string_view path = row.substr(4);
+        std::string_view side;
+        if (path.starts_with("a/") || path.starts_with("b/")) {
+            side = path.substr(0, 2);
+            path.remove_prefix(2);
+        }
+        std::string out{row.substr(0, 4)};
+        out += side;
+        out += path == "/dev/null" ? std::string{path} : pretty_path(std::string{path});
+        return out;
+    };
+    std::string out;
+    out.reserve(diff.size());
+    const auto add = [&](std::string_view row) {
+        if (!out.empty()) out += '\n';
+        out += row;
+    };
+    for (std::size_t i = 0; i < lines.size(); ++i) {
+        if (is_pair(i)) {
+            if (files > 1 || !header_names_it) {
+                add(shown(lines[i]));
+                add(shown(lines[i + 1]));
+            }
+            ++i;
+            continue;
+        }
+        if (!drop[i]) add(lines[i]);
+    }
+    return out;
+}
+
+}  // namespace
 
 bool edit_body(const ToolUse& tc, maya::ToolBodyPreview::Config& out) {
     using Kind = maya::ToolBodyPreview::Kind;
@@ -62,7 +133,7 @@ bool edit_body(const ToolUse& tc, maya::ToolBodyPreview::Config& out) {
             // output to the model's char budget) drag the model-facing
             // "[... N chars elided — refine your request ...]" marker onto
             // the user's screen. Neither belongs in a review card.
-            std::string diff{body.substr(a, b - a)};
+            std::string diff = tidy_file_rows(body.substr(a, b - a), !tool_path_arg(tc).empty());
             // Strip the dispatcher's model-facing output-budget marker if the
             // edit output was truncated on the wire — it addresses the model
             // ("refine your request"), never the user reviewing the diff.

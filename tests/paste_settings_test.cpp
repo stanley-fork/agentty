@@ -137,6 +137,18 @@ TEST_CASE("paste: an unbracketed paste in pieces is one chip") {
     CHECK(m.ui.composer.attachments.size() == 1);
 }
 
+TEST_CASE("paste: later pieces of an unbracketed paste keep their line breaks") {
+    // A terminal that sends \r for a line end: the first read had them turned
+    // into \n and every later read had them erased, joining its lines.
+    Model m;
+    m = send(std::move(m), Msg{ComposerPaste{"one\rtwo"}});
+    m = send(std::move(m), Msg{ComposerPaste{"\rthree\r\nfour\r", true, false, /*continues_paste=*/true}});
+    REQUIRE(m.ui.composer.attachments.size() == 1);
+    const auto& att = m.ui.composer.attachments[0];
+    CHECK(att.body.bytes() == "one\ntwo\nthree\nfour\n");
+    CHECK(att.line_count == 4);
+}
+
 TEST_CASE("paste: an image sent as text, in pieces, becomes the image") {
     const std::string line = "richpaste:1:image/png::12::iVBORw0KGgowMTIz";
     Model m;

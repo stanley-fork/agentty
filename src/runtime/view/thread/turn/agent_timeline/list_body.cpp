@@ -25,10 +25,17 @@
 
 #include <algorithm>
 #include <cctype>
+#include <deque>
+#include <memory>
 #include <optional>
 #include <regex>
 #include <string>
 #include <string_view>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+
+#include <maya/runtime.hpp>   // loop_bound
 
 #include "xibe/runtime/view/palette.hpp"
 #include "xibe/runtime/view/thread/turn/agent_timeline/tool_args.hpp"
@@ -67,9 +74,20 @@ public:
         // find_references searches for `symbol` as a whole word.
         const bool symbol = pat_.empty() && !safe_arg(args, "symbol").empty();
         if (symbol) pat_ = safe_arg(args, "symbol");
-        icase_ = !symbol && !(args.is_object() && args.contains("case_sensitive")
-                   && args["case_sensitive"].is_boolean()
-                   && args["case_sensitive"].get<bool>());
+        // The tool's own rule (check_grep): an explicit case_sensitive wins;
+        // without one, an uppercase letter in the pattern makes it exact.
+        // Letters of an escape (\W, \S, \D) aren't ones the user typed.
+        // Ignoring the smart half marked `session` context rows as hits of
+        // a search for `Session`.
+        const bool explicit_case = args.is_object() && args.contains("case_sensitive")
+                                && args["case_sensitive"].is_boolean();
+        bool sensitive = explicit_case && args["case_sensitive"].get<bool>();
+        if (!explicit_case)
+            for (std::size_t i = 0; i < pat_.size(); ++i) {
+                if (pat_[i] == '\\') { ++i; continue; }
+                if (std::isupper(static_cast<unsigned char>(pat_[i]))) { sensitive = true; break; }
+            }
+        icase_ = !symbol && !sensitive;
         const bool word = symbol || (args.is_object() && args.contains("word")
                        && args["word"].is_boolean() && args["word"].get<bool>());
         if (pat_.empty()) return;
@@ -151,7 +169,102 @@ private:
     std::optional<std::regex> ex_;
 };
 
+// Walk grep's markdown (`## Matches in <path>`, `### [sym ›] L<s>-<e>`, fenced
+// rows): block(path, start) at each block tag, row(path, line, text) for each
+// row inside its fence. Rows of a block are contiguous, so start + index is
+// the row's real line number. The headline ("Found N matches…"), the paging
+// trailer and blank separators are passed over.
+template <class Block, class Row>
+void walk_grep(std::string_view raw, Block&& block, Row&& row) {
+    constexpr std::string_view kPathTag  = "## Matches in ";
+    constexpr std::string_view kBlockTag = "### ";
+    std::string_view path;
+    int  next_line = 0;
+    bool in_fence  = false;
+    for (std::size_t pos = 0; pos < raw.size();) {
+        const auto nl  = raw.find('\n', pos);
+        const auto end = (nl == std::string::npos) ? raw.size() : nl;
+        const std::string_view line(raw.data() + pos, end - pos);
+        pos = (nl == std::string::npos) ? raw.size() : nl + 1;
+        if (in_fence) {
+            if (line.starts_with("```")) { in_fence = false; continue; }
+            if (!path.empty() && next_line > 0) row(path, next_line++, line);
+            continue;
+        }
+        if (line.starts_with(kPathTag)) {
+            path = line.substr(kPathTag.size());
+        } else if (line.starts_with(kBlockTag)) {
+            next_line = block_start_line(line);
+            if (!path.empty() && next_line > 0) block(path, next_line);
+        } else if (line.starts_with("```")) {
+            in_fence = true;
+        }
+    }
+}
+
+// One grep call's hit lines, kept so a frame doesn't run the call's regex
+// over its rows again: the index is rebuilt every frame a batch is live.
+// The output of a settled call never changes, so id + size names it.
+struct HitLines {
+    using Lines = std::vector<std::pair<std::string, int>>;
+    static constexpr std::size_t kCap = 64;
+    std::unordered_map<std::string, std::shared_ptr<const Lines>> map;
+    std::deque<std::string> order;   // oldest first
+};
+maya::loop_bound<HitLines> g_hit_lines;
+
+HitLines::Lines hit_lines_of(const ToolUse& tc, std::string_view raw) {
+    const HitTest test{tc.args};
+    HitLines::Lines out;
+    // A block with no row the card-side test accepts (a regex feature
+    // std::regex lacks, a multiline pattern, a tool with no pattern) still
+    // points somewhere: its first line, as before.
+    std::string_view open_path;
+    int  open_start = 0;
+    bool open_hit   = false;
+    const auto close = [&] {
+        if (open_start > 0 && !open_hit) out.emplace_back(std::string{open_path}, open_start);
+    };
+    walk_grep(raw,
+        [&](std::string_view path, int start) {
+            close();
+            open_path = path; open_start = start; open_hit = false;
+        },
+        [&](std::string_view path, int line, std::string_view text) {
+            if (!test.usable() || !test.hit(text)) return;
+            out.emplace_back(std::string{path}, line);
+            open_hit = true;
+        });
+    close();
+    return out;
+}
+
 } // namespace
+
+void accumulate_grep_hits(const ToolUse& tc, GrepHits& out) {
+    const std::string_view raw = card_output(tc);
+    if (raw.empty()) return;
+    std::string key = tc.id.value;
+    key += '|';
+    key += std::to_string(raw.size());
+    auto lines = g_hit_lines.with([&](HitLines& c) -> std::shared_ptr<const HitLines::Lines> {
+        if (auto it = c.map.find(key); it != c.map.end()) return it->second;
+        return nullptr;
+    });
+    if (!lines) {
+        lines = std::make_shared<const HitLines::Lines>(hit_lines_of(tc, raw));
+        // Only a settled call is kept: a running one has no final output.
+        if (tc.is_terminal() && !tc.id.value.empty())
+            g_hit_lines.with([&](HitLines& c) {
+                if (c.map.emplace(key, lines).second) c.order.push_back(key);
+                while (c.order.size() > HitLines::kCap) {
+                    c.map.erase(c.order.front());
+                    c.order.pop_front();
+                }
+            });
+    }
+    for (const auto& [path, line] : *lines) out[path].insert(line);
+}
 
 bool grep_body(const ToolUse& tc, maya::ToolBodyPreview::Config& out) {
     using Kind = maya::ToolBodyPreview::Kind;
@@ -163,49 +276,31 @@ bool grep_body(const ToolUse& tc, maya::ToolBodyPreview::Config& out) {
     // keeps every row; `hits` only the ones the pattern matches, which is
     // what the card shows (a 1-match block with 20 lines of context used to
     // preview its first 8 context lines and never the match).
+    //
+    // The path is the one a person reads: relative to where xibe was
+    // started, as every card's header already shows it. grep prints
+    // absolute paths for the model, and a card of them was mostly prefix.
     const HitTest test{tc.args};
     std::string rows, hits;
     rows.reserve(raw.size());
-    std::string_view current_path;
-    int  next_line = 0;
-    bool in_fence  = false;
-
-    constexpr std::string_view kPathTag  = "## Matches in ";
-    constexpr std::string_view kBlockTag = "### ";
-
-    std::size_t pos = 0;
-    while (pos < raw.size()) {
-        const auto nl  = raw.find('\n', pos);
-        const auto end = (nl == std::string::npos) ? raw.size() : nl;
-        const std::string_view line(raw.data() + pos, end - pos);
-        pos = (nl == std::string::npos) ? raw.size() : nl + 1;
-
-        if (in_fence) {
-            if (line.starts_with("```")) { in_fence = false; continue; }
-            if (!current_path.empty() && next_line > 0) {
-                std::string row{current_path};
-                row += ':';
-                row += std::to_string(next_line++);
-                row += ':';
-                row += line;
-                row += '\n';
-                if (test.usable() && test.hit(line)) hits += row;
-                rows += row;
+    std::string_view shown_of;   // the tag line `shown` was made from
+    std::string shown;
+    walk_grep(raw,
+        [](std::string_view, int) {},
+        [&](std::string_view path, int line_no, std::string_view line) {
+            if (path.data() != shown_of.data()) {
+                shown_of = path;
+                shown = pretty_path(std::string{path});
             }
-            continue;
-        }
-        if (line.starts_with(kPathTag)) {
-            current_path = line.substr(kPathTag.size());
-        } else if (line.starts_with(kBlockTag)) {
-            next_line = block_start_line(line);
-        } else if (line.starts_with("```")) {
-            in_fence = true;
-        }
-        // Headline ("Found N matches…"), pagination trailer and blank
-        // separators are dropped: the match COUNT already lives in the
-        // event header line, and GrepMatches' own "⋯ N more" marker covers
-        // truncation.
-    }
+            std::string row = shown;
+            row += ':';
+            row += std::to_string(line_no);
+            row += ':';
+            row += line;
+            row += '\n';
+            if (test.usable() && test.hit(line)) hits += row;
+            rows += row;
+        });
 
     if (rows.empty()) {
         // No parsable fences (no-matches message, size-cap notice, an MCP

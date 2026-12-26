@@ -92,10 +92,12 @@ std::string local_prefill_notice(const provider::Selection& selection, std::stri
     if (!is_local_model(selection, model_id)) return {};
     if (prefill::detect_profile(effective) == prefill::Profile::Local) return {};
     std::string name = model_id.empty() ? std::string{"this model"} : std::string{model_id};
-    return name + " runs on a local server: the local prefill profile usually performs "
-           "best there \xc2\xb7 "
-         + (pinned ? std::string{"pinned by XIBE_PREFILL_PROFILE"}
-                   : std::string{"Settings \xe2\x86\x92 Prefill \xe2\x86\x92 Profile"});
+    // Where to act comes FIRST: the status row clips at its right edge, and
+    // the old wording (reason first, 120 columns of it) ended in
+    // "Settings → …" on every terminal narrower than that.
+    return (pinned ? std::string{"XIBE_PREFILL_PROFILE pins the prefill profile; Local"}
+                   : std::string{"Settings \xe2\x86\x92 Prefill \xe2\x86\x92 Profile: Local"})
+         + " usually suits " + name + ", a local model";
 }
 
 std::string local_system_prompt(Io io, const prefill::Reach& reach) {
