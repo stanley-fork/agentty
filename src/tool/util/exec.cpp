@@ -820,6 +820,23 @@ class JaalSession final : public mt::Session {
         // sandbox, still holding the caller's stdout). Wake on it.
         std::stop_callback wake_on_shutdown{pool_stop, [&core] { core->reactor.wake(); }};
 
+        // Take what the pipe holds now. Never blocks.
+        auto take_output = [&] {
+            std::string chunk;
+            bool lost = false, closed = false;
+            if (auto h = proc.stdout_handle())
+                drain_into(*h, chunk, std::numeric_limits<std::size_t>::max(), lost, &closed);
+            if (!chunk.empty()) {
+                if (hooks.log) hooks.log->append(chunk);
+                core->s.with(cap, [](Stream& s, std::string c) { s.append(c); },
+                             std::move(chunk));
+            }
+            // Drained and closed: stop watching, or the reactor
+            // reports the hangup on every wait and the loop spins.
+            if (closed) { out_reg.reset(); eof = true; }
+        };
+        bool last_words_taken = false;
+
         while (!(exited && eof)) {
             // Stop: asked by the handle, or the process is shutting down.
             const bool shutting_down = pool_stop.stop_requested();
@@ -859,18 +876,7 @@ class JaalSession final : public mt::Session {
             for (std::uint8_t i = 0; i < res->count; ++i) {
                 const auto& r = res->ready[i];
                 if (r.token == kOutToken && (r.readable || r.hangup)) {
-                    std::string chunk;
-                    bool lost = false, closed = false;
-                    if (auto h = proc.stdout_handle())
-                        drain_into(*h, chunk, std::numeric_limits<std::size_t>::max(), lost, &closed);
-                    if (!chunk.empty()) {
-                        if (hooks.log) hooks.log->append(chunk);
-                        core->s.with(cap, [](Stream& s, std::string c) { s.append(c); },
-                                     std::move(chunk));
-                    }
-                    // Drained and closed: stop watching, or the reactor
-                    // reports the hangup on every wait and the loop spins.
-                    if (closed) { out_reg.reset(); eof = true; }
+                    if (!eof) take_output();
                 } else if (r.token == kExitToken && (r.readable || r.hangup)) {
                     exited = true;
                     live.drop();
@@ -880,6 +886,14 @@ class JaalSession final : public mt::Session {
                     // it, or a hung-up fd wakes this loop forever.
                     if (!hooks.service_broker()) broker_reg.reset();
                 }
+            }
+            // The program wrote its last line before it exited, so it is in
+            // the pipe by now, whether or not this wait reported the pipe
+            // along with the exit. Take it first: a read() that sees the end
+            // must already have the output that led to it.
+            if (exited && !eof && !last_words_taken) {
+                last_words_taken = true;
+                take_output();
             }
             if (exited && !eof) {
                 // Publish the end now; output may keep coming from a child
