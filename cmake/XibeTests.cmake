@@ -734,6 +734,19 @@ target_include_directories(real_subsystem_race_test PRIVATE
 add_test(NAME real_subsystem_race_test COMMAND real_subsystem_race_test)
 set_tests_properties(real_subsystem_race_test PROPERTIES TIMEOUT 120 LABELS "sanitizer;race")
 
+# agent_jobs_race_test: the subagent registry (src/tool/agent_jobs.cpp) under a
+# fan-out: runs streaming text and snapshots, a caller waiting on each, a
+# viewer on each, the panel's watcher, and restarts racing the callers. One
+# TU of ours, so the TSan lane can afford it.
+xibe_test(agent_jobs_race_test MODE raw LABELS race)
+add_executable(agent_jobs_race_test EXCLUDE_FROM_ALL
+    tests/agent_jobs_race_test.cpp src/tool/agent_jobs.cpp)
+target_include_directories(agent_jobs_race_test PRIVATE include)
+target_link_libraries(agent_jobs_race_test PRIVATE
+    nlohmann_json::nlohmann_json Threads::Threads maya::runtime)
+add_test(NAME agent_jobs_race_test COMMAND agent_jobs_race_test)
+set_tests_properties(agent_jobs_race_test PROPERTIES TIMEOUT 180 LABELS "race")
+
 # persistence_race_test_narrow — the SAME test as the folded
 # `persistence_race_test` entry, built from the ~11 TUs it actually needs
 # instead of the whole 375-TU standalone fold.

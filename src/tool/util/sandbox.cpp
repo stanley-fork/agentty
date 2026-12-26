@@ -1138,14 +1138,14 @@ void add_toolchain_caches(claybin_backend::Posture& p) {
                                            std::chrono::seconds timeout,
                                            std::string stdin_data = {},
                                            bool split_stderr = false,
-                                           std::function<bool()> stop_requested = {}) {
+                                           std::stop_token stop = {}) {
     SubprocessOptions opts;
     opts.max_bytes = max_bytes;
     opts.timeout = timeout;
     opts.hard_timeout = time_limit_ceiling(timeout);
     opts.stdin_data = std::move(stdin_data);
     opts.split_stderr = split_stderr;
-    opts.stop_requested = std::move(stop_requested);
+    opts.stop = std::move(stop);
 
 #if MAYA_OS_LINUX || MAYA_OS_APPLE
     if (detected_backend() == Backend::Claybin) {
@@ -1335,14 +1335,14 @@ void add_toolchain_caches(claybin_backend::Posture& p) {
                                            std::chrono::seconds timeout,
                                            std::string stdin_data = {},
                                            bool split_stderr = false,
-                                           std::function<bool()> stop_requested = {}) {
+                                           std::stop_token stop = {}) {
     SubprocessOptions opts;
     opts.max_bytes = max_bytes;
     opts.timeout = timeout;
     opts.hard_timeout = time_limit_ceiling(timeout);
     opts.stdin_data = std::move(stdin_data);
     opts.split_stderr = split_stderr;
-    opts.stop_requested = std::move(stop_requested);
+    opts.stop = std::move(stop);
 
     if (detected_backend() == Backend::Claybin) {
         // NOT claybin's spawn + adopt, as on Linux: darwin has no pidfd, so
@@ -1408,7 +1408,7 @@ void add_toolchain_caches(claybin_backend::Posture& p) {
                                            std::chrono::seconds timeout,
                                            std::string stdin_data = {},
                                            bool split_stderr = false,
-                                           std::function<bool()> stop_requested = {}) {
+                                           std::stop_token stop = {}) {
     SubprocessOptions opts;
     opts.command = SubprocessOptions::Shell{std::string{cmd}};
     opts.max_bytes = max_bytes;
@@ -1416,7 +1416,7 @@ void add_toolchain_caches(claybin_backend::Posture& p) {
     opts.hard_timeout = time_limit_ceiling(timeout);
     opts.stdin_data = std::move(stdin_data);
     opts.split_stderr = split_stderr;
-    opts.stop_requested = std::move(stop_requested);
+    opts.stop = std::move(stop);
 
     if (detected_backend() == Backend::Claybin) {
         opts.spawner = [shell_cmd = std::string{cmd}](
@@ -1468,7 +1468,7 @@ void add_toolchain_caches(claybin_backend::Posture& p) {
                                            std::chrono::seconds timeout,
                                            std::string stdin_data = {},
                                            bool split_stderr = false,
-                                           std::function<bool()> stop_requested = {}) {
+                                           std::stop_token stop = {}) {
     // Should never be called — is_active() returns false on this
     // platform — but defensively fall through to the unsandboxed path.
     SubprocessOptions opts;
@@ -1477,7 +1477,7 @@ void add_toolchain_caches(claybin_backend::Posture& p) {
     opts.timeout = timeout;
     opts.stdin_data = std::move(stdin_data);
     opts.split_stderr = split_stderr;
-    opts.stop_requested = std::move(stop_requested);
+    opts.stop = std::move(stop);
     return Subprocess::run(std::move(opts));
 }
 
@@ -2105,9 +2105,6 @@ SubprocessResult run_shell_command_io(std::string_view cmd, std::string stdin_da
                                       std::size_t max_bytes,
                                       std::chrono::seconds timeout,
                                       std::stop_token stop) {
-    std::function<bool()> stopped;
-    if (stop.stop_possible())
-        stopped = [stop] { return stop.stop_requested(); };
     if (!is_active()) {
         SubprocessOptions opts;
         opts.command        = SubprocessOptions::Shell{std::string{cmd}};
@@ -2115,11 +2112,11 @@ SubprocessResult run_shell_command_io(std::string_view cmd, std::string stdin_da
         opts.timeout        = timeout;
         opts.stdin_data     = std::move(stdin_data);
         opts.split_stderr   = true;
-        opts.stop_requested = std::move(stopped);
+        opts.stop           = std::move(stop);
         return Subprocess::run(std::move(opts));
     }
     return run_wrapped(cmd, max_bytes, timeout, std::move(stdin_data), true,
-                       std::move(stopped));
+                       std::move(stop));
 }
 
 SubprocessResult run_argv(const std::vector<std::string>& argv,
@@ -2294,7 +2291,18 @@ SubprocessResult run_git_confined(const std::string& repo_root,
                                   std::chrono::seconds timeout,
                                   const std::vector<std::pair<std::string, std::string>>& env,
                                   const std::string& sandbox_root,
-                                  const handoff::TrustedSnapshot* trusted) {
+                                  const handoff::TrustedSnapshot* trusted,
+                                  std::stop_token stop) {
+    if (stop.stop_requested()) return git_refused("cancelled");
+    // The host run: the convenience wrappers, plus the stop.
+    const auto on_host = [&](SubprocessOptions::Command command) {
+        SubprocessOptions o;
+        o.command   = std::move(command);
+        o.max_bytes = max_bytes;
+        o.timeout   = timeout;
+        o.stop      = stop;
+        return Subprocess::run(std::move(o));
+    };
     const std::string& box = sandbox_root.empty() ? repo_root : sandbox_root;
     std::vector<std::string> git{"git", "-C", repo_root};
     const bool confined = is_active();
@@ -2324,9 +2332,9 @@ SubprocessResult run_git_confined(const std::string& repo_root,
                 for (char c : a) { if (c == '"') cmd += '\\'; cmd += c; }
                 cmd += "\" ";
             }
-            return run_command_s(cmd, max_bytes, timeout);
+            return on_host(SubprocessOptions::Shell{std::move(cmd)});
         }
-        return run_argv_s(git, max_bytes, timeout);
+        return on_host(SubprocessOptions::Argv{std::move(git)});
 #else
         // GIT_CONFIG_* rather than `-c`: the key is taken whole, so a driver
         // named `a=b` is still emptied, and it reaches submodule gits too.
@@ -2339,7 +2347,7 @@ SubprocessResult run_git_confined(const std::string& repo_root,
         }
         argv.insert(argv.end(), git.begin(), git.end());
         argv.insert(argv.end(), args.begin(), args.end());
-        return run_argv_s(argv, max_bytes, timeout);
+        return on_host(SubprocessOptions::Argv{std::move(argv)});
 #endif
     }
     git.insert(git.end(), args.begin(), args.end());
@@ -2347,6 +2355,7 @@ SubprocessResult run_git_confined(const std::string& repo_root,
     SubprocessOptions opts;
     opts.max_bytes = max_bytes;
     opts.timeout   = timeout;
+    opts.stop = std::move(stop);
 #if MAYA_OS_LINUX || MAYA_OS_WINDOWS
     if (detected_backend() == Backend::Claybin) {
         opts.command = SubprocessOptions::Argv{git};

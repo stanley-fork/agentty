@@ -321,6 +321,8 @@ struct DegradedWall {
 // while the sandbox covers the whole repo, .git included.
 // `trusted`, when it walked `sandbox_root`, is reused instead of a fresh walk,
 // so several calls in a row cost one walk.
+// `stop` ends the git that is running, and keeps a call made after it from
+// starting one (the result is not started).
 [[nodiscard]] SubprocessResult run_git_confined(
     const std::string& repo_root,
     const std::vector<std::string>& args,
@@ -328,7 +330,8 @@ struct DegradedWall {
     std::chrono::seconds timeout,
     const std::vector<std::pair<std::string, std::string>>& env = {},
     const std::string& sandbox_root = {},
-    const handoff::TrustedSnapshot* trusted = nullptr);
+    const handoff::TrustedSnapshot* trusted = nullptr,
+    std::stop_token stop = {});
 
 // Escape a path for safe interpolation into the macOS sandbox-exec (SBPL)
 // profile string. Exposed for testing the injection-hardening: `\` and `"`

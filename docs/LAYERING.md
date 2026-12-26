@@ -161,3 +161,9 @@ reading them.
   threads, locks, atomics, clocks, processes or global state. xibe runs
   their connections on rpc::Peer, owns mcp-cpp's tool state, and hands
   rag-cpp its splitter and IO.
+- richpaste is the exception, and a debt: it is also a standalone tool, and
+  its paste agent, tmux/Windows clipboard polls and process spawns use a
+  thread, a lock, sleeps and fork directly. The purity lint lists those
+  files and rules one by one (protocol_libraries.py), so the set can only
+  shrink. xibe's own process reaches the clipboard walk, the config lock and
+  the agent start for `xibe airgap`.

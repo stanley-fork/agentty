@@ -32,6 +32,7 @@
 #include "xibe/runtime/msg.hpp"
 #include "xibe/tool/agent_jobs.hpp"
 #include "xibe/tool/bg_jobs.hpp"
+#include "xibe/tool/bg_wait.hpp"
 #include "xibe/tool/mcp_tools_bridge.hpp"
 #include "xibe/tool/registry.hpp"
 #include "xibe/tool/subagent.hpp"
@@ -251,6 +252,118 @@ int main() {
         check(fin && has(fin->report, "LATE NOTE") && has(fin->report, "finished before reading"),
               "A: an unread message ends up in the report");
         check(!aj::has_unread(cap, "sa-c"), "A: ... and is no longer unread");
+
+        // Streamed text is a viewer's news and nobody else's. It used to move
+        // the registry's revision, so every token of every run woke every
+        // thread waiting on the registry (one per attached task).
+        aj::reset_for_test(cap);
+        aj::Info d; d.id = "sa-d"; d.agent_type = "explorer";
+        (void)aj::begin(cap, d);
+        Message reply; reply.role = Role::Assistant; reply.streaming_text = "Hello";
+        aj::set_transcript_live(cap, "sa-d", {reply});
+        const auto card_rev = aj::revision(cap);
+        const auto my_rev   = aj::find(cap, "sa-d")->rev;
+        const auto view_rev = aj::wait_view_past(cap, {}, 0, 1ms);
+        auto v0 = aj::transcript_since(cap, "sa-d", static_cast<std::uint64_t>(-2), true);
+        aj::append_live(cap, "sa-d", ", world", false);
+        aj::append_live(cap, "sa-d", "hm", true);
+        check(aj::revision(cap) == card_rev, "A: streamed text doesn't move the registry's revision");
+        check(aj::find(cap, "sa-d")->rev == my_rev, "A: ... nor the run's own card");
+        {
+            const auto t0 = std::chrono::steady_clock::now();
+            aj::wait_moved(cap, {}, "sa-d", my_rev, 60ms);
+            check(std::chrono::steady_clock::now() - t0 >= 50ms,
+                  "A: a task call waiting on the run sleeps through it");
+        }
+        check(aj::wait_view_past(cap, {}, view_rev, 1ms) > view_rev, "A: a viewer is woken by it");
+        auto v1 = aj::transcript_since(cap, "sa-d", v0 ? v0->rev : 0, true);
+        check(v1 && !v1->messages.empty() && v1->messages.back().streaming_text == "Hello, world"
+                 && v1->messages.back().thinking == "hm",
+              "A: ... and reads the words after the snapshot");
+        check(!aj::transcript_since(cap, "sa-d", v1 ? v1->rev : 0, true),
+              "A: ... once: unchanged text isn't copied again");
+        reply.streaming_text = "Hello, world!";
+        aj::set_transcript_live(cap, "sa-d", {reply});
+        auto v2 = aj::transcript_since(cap, "sa-d", v1 ? v1->rev : 0, true);
+        check(v2 && v2->messages.back().streaming_text == "Hello, world!",
+              "A: a new snapshot replaces the tail instead of repeating it");
+        aj::set_transcript(cap, "sa-d", {reply});
+        aj::append_live(cap, "sa-d", "LATE", false);
+        auto v3 = aj::transcript_since(cap, "sa-d", static_cast<std::uint64_t>(-2), true);
+        check(v3 && v3->messages.back().streaming_text == "Hello, world!",
+              "A: text for a reply that is no longer streaming is not shown");
+        {
+            // A wait on a run ends the moment that run's card moves, and a
+            // stop ends any of these waits at once.
+            const auto rev_d = aj::find(cap, "sa-d")->rev;
+            std::jthread mover([] {
+                std::this_thread::sleep_for(20ms);
+                aj::set_feed(agtest::cap(), "sa-d", "turn 2", {});
+            });
+            const auto t0 = std::chrono::steady_clock::now();
+            aj::wait_moved(cap, {}, "sa-d", rev_d, 10s);
+            check(std::chrono::steady_clock::now() - t0 < 5s, "A: its own change ends the wait");
+            mover.join();
+            std::stop_source quit;
+            std::jthread stopper([&quit] {
+                std::this_thread::sleep_for(20ms);
+                quit.request_stop();
+            });
+            const auto t1 = std::chrono::steady_clock::now();
+            (void)aj::wait_past(cap, quit.get_token(), aj::revision(cap), 10s);
+            (void)aj::wait_view_past(cap, quit.get_token(), aj::wait_view_past(cap, {}, 0, 1ms), 10s);
+            check(std::chrono::steady_clock::now() - t1 < 5s, "A: a stop ends the watchers' waits at once");
+        }
+
+        // A report its caller hasn't read yet is not replaced by a new run of
+        // the same id (the user carrying it on in that instant), nor dropped.
+        aj::finish(cap, "sa-d", aj::State::Done, "THE REPORT");
+        {
+            const aj::Awaiting waiting{cap, "sa-d"};
+            aj::Info again; again.id = "sa-d"; again.agent_type = "explorer";
+            check(!aj::begin(cap, again).has_value(),
+                  "A: a run whose report is still being read is not restarted over it");
+            const auto kept = aj::find(cap, "sa-d");
+            check(kept && kept->report == "THE REPORT", "A: ... and the report is still there");
+        }
+        aj::Info again; again.id = "sa-d"; again.agent_type = "explorer";
+        check(aj::begin(cap, again).has_value(), "A: once it has been read, the run can be carried on");
+
+        // A run started for a caller that waits on it is awaited from its
+        // first instant: ending at once, it still cannot be started over.
+        // A follow-up waits for the reader instead of being turned away.
+        aj::reset_for_test(cap);
+        {
+            aj::Info first; first.id = "sa-e"; first.agent_type = "explorer";
+            check(aj::begin_awaited(cap, first, 4).stop.has_value(), "A: an awaited run starts");
+            aj::finish(cap, "sa-e", aj::State::Done, "FIRST");
+            check(!aj::begin(cap, first).has_value(),
+                  "A: a run that ended before its caller looked is not started over");
+            check(!aj::wait_read(cap, {}, "sa-e", 20ms), "A: unread, a follow-up keeps waiting");
+            std::stop_source quit;
+            quit.request_stop();
+            const auto t2 = std::chrono::steady_clock::now();
+            check(!aj::wait_read(cap, quit.get_token(), "sa-e", 10s)
+                  && std::chrono::steady_clock::now() - t2 < 5s,
+                  "A: ... until it is cancelled");
+            std::atomic<bool> read_first{false};
+            std::jthread reader([&read_first] {
+                const aj::Awaiting mine{agtest::cap(), "sa-e", aj::Awaiting::adopt};
+                std::this_thread::sleep_for(20ms);
+                const auto got = aj::find(agtest::cap(), "sa-e");
+                read_first = got && got->report == "FIRST";
+            });
+            const auto t3 = std::chrono::steady_clock::now();
+            check(aj::wait_read(cap, {}, "sa-e", 10s)
+                  && std::chrono::steady_clock::now() - t3 < 5s,
+                  "A: ... and goes on the moment the report has been read");
+            reader.join();
+            check(read_first, "A: the caller read the report it waited for");
+            check(aj::begin(cap, first).has_value(), "A: ... to start the next run");
+            check(aj::wait_read(cap, {}, "sa-e", 10s), "A: a running run is nothing to wait out");
+            check(aj::wait_read(cap, {}, "sa-none", 10s), "A: nor is one that is gone");
+        }
+        aj::reset_for_test(cap);
         aj::reset_for_test(cap);
     }
 

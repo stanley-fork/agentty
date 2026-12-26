@@ -4,6 +4,70 @@ All notable changes to xibe (called agentty up to 0.9.77). Versions follow [SemV
 
 ## [Unreleased]
 
+### Changed
+- **Quitting is immediate.** xibe took half a second to exit after the quit
+  key, waiting for the watchers of background work to notice; it takes a few
+  milliseconds now (about 3 on a local terminal, where it was 445). Quitting
+  in the first moments after launch could take seconds in a large
+  repository, because it waited for the `git status` that fills the `@`
+  picker; that git is stopped instead. The exit also waited 16 ms for the
+  terminal's last answers and, like every exit, rewrote `settings.json` and
+  synced it to disk even when nothing in it had changed.
+- **The first frame comes sooner.** Launching with `-m` rewrote and synced
+  `settings.json` before drawing anything, every time (8 to 13 ms on an
+  SSD, more on a slow disk); it is written only when the model is a new
+  one. Under tmux, xibe asks tmux what the terminal can do while it reads
+  its own settings instead of stopping for the answer. Launched with `-m`,
+  start to first frame was 22 ms under tmux and is 9; outside it, 19 and 5.
+- **An idle xibe sleeps.** Those watchers woke two dozen times a second for
+  nothing. They now wake only when there is something to show, and so does a
+  call waiting on a subagent, which checked for Esc ten times a second.
+
+### Fixed
+- **Quitting over a slow connection no longer types `^[[0n` at your shell.**
+  xibe waited 8 ms for the terminal's last answers before it let go of the
+  terminal; over ssh they often take longer, and arrived at the prompt
+  instead. It now waits for the terminal to say it has answered
+  everything, which takes one round trip whatever the connection.
+- **Stopping a background command no longer loses its last output.**
+  `process_stop` checked whether the command was still running by reading
+  from it, which threw away everything printed since the last poll, so its
+  reply was missing those lines. A `process_poll` or `process_stop` with a
+  mistyped id did the same to every running command at once.
+- **A subagent's report is read by the call that waited for it.** A follow-up
+  to a subagent that had just finished (yours from its view, or a second
+  call) could start the next run before the first call had read the report,
+  and the report was gone. The follow-up now waits that moment out and then
+  starts.
+- **Stopping a command from the background list just as it ends by itself
+  keeps its report.** The agent was told nothing: not that you stopped it,
+  because you hadn't, and not how it ended.
+- **Many subagents streaming at once no longer slow each other down.** Every
+  token of every subagent woke every call waiting on any of them. With 16
+  waiting, a token cost 0.39 ms of wakeups; it is 0.01 ms now, the same as
+  with one.
+- **Esc stops a running command at once.** A shell command, a script and
+  xibe's own git calls asked ten times a second whether they had been
+  cancelled. The cancel now wakes them.
+- **Removing your last MCP server takes its tools away.** The reload found
+  nothing to connect and left the old servers running, their tools still
+  offered to the model.
+- **Reloading MCP servers ends the previous set.** Every tool kept the
+  servers it came from alive, so the old ones ran on beside the new ones and
+  were still there at quit. A turn that started in the middle of a reload
+  could also be offered no MCP tools at all.
+- **An MCP call doesn't wait out a timeout on a server already found dead.**
+  A call queued behind the one that discovered it now reconnects instead.
+- **Two writes to one file never run at once, however it is spelled.**
+  `~/a.cpp` and `/home/you/a.cpp` counted as two files.
+- **Editors (ACP): a deleted session stays deleted.** A turn saving its
+  thread at the moment of `session/delete` wrote it back.
+- **Editors (ACP): closing the editor stops what was running.** Turns kept
+  streaming and running tools for nobody, and what they wrote after the last
+  save was lost. `/new` and `/compact` are saved before their turn ends.
+- **Editors (ACP): a tool that timed out stays failed.** Output it printed on
+  the way out set its card back to running for good.
+
 ## [0.9.85] - 2026-12-25
 
 ### Added

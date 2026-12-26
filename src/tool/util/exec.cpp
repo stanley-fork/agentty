@@ -677,6 +677,12 @@ class JaalSession final : public mt::Session {
         });
     }
 
+    [[nodiscard]] bool running() const override {
+        return maya::thread_root([&](const maya::unlocked& c) {
+            return core_->s.read(c, [](const Stream& s) { return !s.ended; });
+        });
+    }
+
     void stop() noexcept override {
         // One atomic flag and one eventfd write: both are safe from any
         // thread, under any lock, at any time. That's why stop and the
@@ -1005,8 +1011,7 @@ class JaalExec final : public mt::Exec {
                 call.progress(::mcp::tools::util::to_valid_utf8(
                     std::string{progress_tail(raw)}));
             };
-        if (call.stop.stop_possible())
-            run.stop_requested = [st = call.stop] { return st.stop_requested(); };
+        if (call.stop.stop_possible()) run.stop = call.stop;
 
         auto r = run_child(run);
 
@@ -1311,9 +1316,12 @@ ChildResult run_child(const ChildRun& run) {
     const bool has_wall = run.wall.count() > 0;
     const auto wall_at  = started_at + run.wall;
     auto       idle_at  = started_at + run.idle;
-    // Cancel has no wake source of its own, so wake at least this often to
-    // ask; without a stop_requested the deadlines alone decide.
+    // A stop token wakes the wait itself. A bare probe has no wake source of
+    // its own, so with one the loop wakes at least this often to ask; with
+    // neither the deadlines alone decide. Every running command used to tick
+    // ten times a second to ask a token that could have told it.
     constexpr std::chrono::milliseconds kCancelTick{100};
+    const std::stop_callback wake_on_stop{run.stop, [&reactor] { reactor->waker().wake(); }};
 
     bool stopping = false;   // SIGTERM sent
     std::optional<clock_t_::time_point> kill_at;
@@ -1381,7 +1389,8 @@ ChildResult run_child(const ChildRun& run) {
 
         const auto t = clock_t_::now();
         if (!stopping) {
-            if (run.stop_requested && run.stop_requested()) r.cancelled = true;
+            if (run.stop.stop_requested() || (run.stop_requested && run.stop_requested()))
+                r.cancelled = true;
             else if (has_idle && t >= idle_at)              r.timed_out_idle = true;
             else if (has_wall && t >= wall_at)              r.timed_out_wall = true;
             if (r.cancelled || r.timed_out_idle || r.timed_out_wall) {

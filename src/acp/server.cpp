@@ -1170,13 +1170,40 @@ void AgentServer::on_notification(const Cap& cap, const a::Notification& n) {
 int AgentServer::serve(const Cap& cap) {
     peer_->start();
     peer_->wait_closed(cap);   // EOF on stdin
+    // The editor is gone, and nobody is left to send session/cancel: stop
+    // every running and queued turn the way it would have, then give them a
+    // moment to settle. A turn saves its thread as it settles, and the caller
+    // flushes saves right after this returns, so one left streaming would
+    // keep running tools for nobody and lose what it wrote after the flush.
+    cancel_tokens(cap, sessions_.with(cap, [](Sessions& ss) {
+        std::vector<http::CancelTokenPtr> out;
+        for (const auto& [id, s] : ss.by_id)
+            for (const auto& [rid, tok] : s.queued) out.push_back(tok);
+        return out;
+    }));
+    // A prompt's entry goes when its turn is released, whether or not its
+    // session still exists. Bounded: a tool that ignores its cancel is left
+    // to the pool's shutdown.
+    (void)sessions_.wait_with_for(cap, std::chrono::seconds{5},
+        [](const Sessions& ss) { return ss.reqid_to_session.empty(); },
+        [](Sessions&) { return 0; });
     return 0;
+}
+
+bool AgentServer::deleted(const maya::below<maya::leaf>& cap, const std::string& id) {
+    return sessions_.read(cap, [](const Sessions& ss, const std::string& k) {
+        return ss.deleted.contains(k) && !ss.by_id.contains(k);
+    }, id);
 }
 
 void AgentServer::persist(const Cap& cap, const std::string& id) {
     // Copy the thread out under the lock, write it outside.
-    if (auto snapshot = with_session(cap, id, [](Session& s) { return s.thread; }))
-        persistence::save_thread(IoAccess::grant(), cap, *snapshot);
+    auto snapshot = with_session(cap, id, [](Session& s) { return s.thread; });
+    if (!snapshot) return;
+    persistence::save_thread(IoAccess::grant(), cap, *snapshot);
+    // session/delete ran between the copy and the save: the save was queued
+    // behind the removal and would bring the thread back.
+    if (deleted(cap, id)) persistence::delete_thread(IoAccess::grant(), cap, ThreadId{id});
 }
 
 // The editor's MCP servers (session/new, load, resume, fork), turned into
@@ -2337,6 +2364,8 @@ void AgentServer::index_session(const Cap& cap, const std::string& id) {
             {"updatedAt", std::chrono::duration_cast<std::chrono::seconds>(
                 std::chrono::system_clock::now().time_since_epoch()).count()},
         });
+    // Same as persist(): a row written behind session/delete is taken back.
+    if (deleted(cap, id)) unindex_session(cap, id);
 }
 
 void AgentServer::unindex_session(const Cap& cap, const std::string& id) {
@@ -2433,6 +2462,10 @@ void AgentServer::on_delete_session(const Cap& cap, const a::DeleteSessionParams
     if (!is_safe_file_id(p.sessionId.value))
         throw a::RpcError(a::errc::InvalidParams, "session/delete: invalid session id",
                           json{{"sessionId", p.sessionId.value}});
+    // Marked before the session goes, so a turn's write that lands behind
+    // the removal below finds the mark and undoes itself.
+    sessions_.with(cap, [](Sessions& ss, std::string id) { ss.deleted.insert(std::move(id)); },
+                   p.sessionId.value);
     drop_session(cap, p.sessionId.value);
     persistence::delete_thread(IoAccess::grant(), cap, ThreadId{p.sessionId.value});
     unindex_session(cap, p.sessionId.value);
@@ -2490,15 +2523,18 @@ void AgentServer::on_prompt(const Cap& cap, const a::PromptParams& p, Responder 
                                 s.warned_context = false;
                                 return true;
                             });
-                        self->release_turn(cap, sid, rid);
                         if (!mine) {   // cancelled while it waited, or the session is gone
+                            self->release_turn(cap, sid, rid);
                             if (self->with_session(cap, sid, [](Session&) { return true; }))
                                 r.ok(cap, a::PromptResult{a::StopReason::Cancelled, json::object()});
                             else
                                 r.error(cap, a::errc::InvalidParams, "unknown sessionId: " + sid);
                             return;
                         }
+                        // Saved before the turn is released: serve() takes "no
+                        // turn left" at EOF to mean every save is queued.
                         self->persist(cap, sid);
+                        self->release_turn(cap, sid, rid);
                         self->send_update(cap, sid, a::SU_AgentMessageChunk{
                             text_block("Started a fresh conversation. Earlier messages are no "
                                        "longer sent to the model."), a::Nothing});
@@ -2698,9 +2734,10 @@ void AgentServer::run_compact(Io, const Cap& cap, std::string sid, std::string r
         return std::pair{s.thread.compactions.back().tokens_before,
                          s.thread.compactions.back().tokens_after};
     }, up_to, summary);
-    settle();
+    // Saved before the turn is released, as in /new.
     persist(cap, sid);
     index_session(cap, sid);
+    settle();
 
     if (entity) {
         // The streamed chunks were the raw reply; this replaces them with the
@@ -3496,17 +3533,43 @@ bool AgentServer::run_tools(const Cap& cap, const std::string& session_id, bool&
         // terminal in the card while it runs. progress hands us the whole
         // buffer each time; we send what's new.
         const bool term = is_command_tool(tc.name.value) && terminal_channel();
+        // The job gets its own copy of the definition it was gated against.
+        // `abandon` stops the tool itself when this loop gives up on it at
+        // the deadline. Without it a timed-out shell/process kept running
+        // after its result was thrown away, and since ACP runs tools in
+        // order, the NEXT tool (an edit, another shell) ran concurrently with
+        // it on the same files, against the strictly-serial contract below.
+        std::stop_source abandon;
+        // An abandoned tool keeps running until it notices, and may report
+        // progress on the way out: after the card was failed, that would set
+        // it back to in-progress for good.
+        const std::stop_token gone = abandon.get_token();
+        // `gone` alone left a gap: a callback already past the check could
+        // still send after the card was failed. So each call is counted
+        // while it runs, and the loop waits the count out before it fails
+        // the card; a call that starts after the stop sees `gone`.
+        auto sending = std::make_shared<maya::guarded<int>>(0);
+        struct Sending {
+            maya::guarded<int>& n;
+            const maya::unlocked& c;
+            Sending(maya::guarded<int>& g, const maya::unlocked& cap) : n(g), c(cap) {
+                n.with(c, [](int& v) { ++v; });
+            }
+            ~Sending() { n.with(c, [](int& v) { --v; }); }
+        };
         if (term) {
             auto sent = std::make_shared<std::size_t>(0);
             // Progress is reported from the tool's worker thread, which holds
             // no xibe lock; the notify (a leaf: the peer's outbox) re-states
             // it at this one callback (tests/lint/allowlist.txt).
-            call_ctx.progress = [self, sid = ctx.id, tid = tc.id.value, sent](std::string_view all) {
-                if (all.size() <= *sent) return;
+            call_ctx.progress = [self, sid = ctx.id, tid = tc.id.value, sent, gone,
+                                 sending](std::string_view all) {
                 maya::thread_root([&](const maya::unlocked& c) {
+                    const Sending in{*sending, c};
+                    if (gone.stop_requested() || all.size() <= *sent) return;
                     self->send_terminal_output(c, sid, tid, all.substr(*sent));
+                    *sent = all.size();
                 });
-                *sent = all.size();
             };
         } else {
             // Any other tool that reports progress (a subagent's live log, a
@@ -3515,8 +3578,11 @@ bool AgentServer::run_tools(const Cap& cap, const std::string& session_id, bool&
             // second; the final result replaces it when the tool settles.
             struct Throttle { std::chrono::steady_clock::time_point last{}; std::size_t sent = 0; };
             auto th = std::make_shared<Throttle>();
-            call_ctx.progress = [self, sid = ctx.id, tid = tc.id.value, th,
+            call_ctx.progress = [self, sid = ctx.id, tid = tc.id.value, th, gone, sending,
                                  agent = tc.name.value == "task"](std::string_view all) {
+              maya::thread_root([&](const maya::unlocked& rc) {   // tool worker: no lock held
+                const Sending in{*sending, rc};
+                if (gone.stop_requested()) return;
                 const auto now = std::chrono::steady_clock::now();
                 if (all.size() == th->sent || now - th->last < std::chrono::milliseconds(150)) return;
                 th->last = now;
@@ -3538,18 +3604,10 @@ bool AgentServer::run_tools(const Cap& cap, const std::string& session_id, bool&
                 c.push_back(a::ToolCallContent{a::TCC_Content{
                     text_block("```\n" + tools::util::sanitize_utf8(tail) + "\n```"), json::object()}});
                 u.content = a::Just(std::move(c));
-                maya::thread_root([&](const maya::unlocked& rc) {   // tool worker: no lock held
-                    self->send_update(rc, sid, a::SU_ToolCallUpdate{std::move(u)});
-                });
+                self->send_update(rc, sid, a::SU_ToolCallUpdate{std::move(u)});
+              });
             };
         }
-        // The job gets its own copy of the definition it was gated against.
-        // `abandon` stops the tool itself when this loop gives up on it at
-        // the deadline. Without it a timed-out shell/process kept running
-        // after its result was thrown away, and since ACP runs tools in
-        // order, the NEXT tool (an edit, another shell) ran concurrently with
-        // it on the same files, against the strictly-serial contract below.
-        std::stop_source abandon;
         call_ctx.cancel.push_back(abandon.get_token());
         auto fut = util::background_pool().submit_isolated(
             [](const maya::unlocked& job_cap, std::stop_token pool_stop,
@@ -3595,6 +3653,9 @@ bool AgentServer::run_tools(const Cap& cap, const std::string& session_id, bool&
             // aborted), is waited for at teardown, and its late result is
             // discarded. A cancel already reached it via ctx.cancel.
             abandon.request_stop();
+            // A progress send already under way lands before the failure.
+            (void)sending->wait_with_for(cap, std::chrono::seconds{2},
+                [](const int& n) { return n == 0; }, [](int&) { return 0; });
             const char* why = tool_timed_out ? "timed out" : "cancelled";
             if (tool_timed_out) util::dbglog("acp.run_tools.timeout", tc.name.value);
             settle_tool(cap, ctx, tc, ToolUse::Failed{{}, {}, why}, tool_start);

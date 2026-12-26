@@ -20,6 +20,7 @@
 #include "xibe/tool/headless_aids.hpp"   // repeat guard, time checks, review, probe
 #include "xibe/tool/agent_feed.hpp"   // what a running subagent's card is sent
 #include "xibe/tool/agent_jobs.hpp"   // background subagents, steering (#156)
+#include "xibe/tool/bg_wait.hpp"      // an attached task's wait on its own run
 #include "xibe/runtime/app/wire_audit.hpp"
 #include "xibe/runtime/app/wire_view.hpp"   // a run that summarises itself
 #include "xibe/util/home_dir.hpp"
@@ -2677,17 +2678,34 @@ public:
         info.background = sreq.background;
         // Counted and claimed in one step: background tasks fanned out in
         // one turn used to all pass a count taken before any had registered.
-        auto begun = agent_jobs::begin_limited(cap, std::move(info), agent_jobs::kMaxBackground);
-        if (begun.over_limit) return over_limit();
-        auto claimed = std::move(begun.stop);
-        if (!claimed) {
+        // An attached run's caller is counted as awaiting its report in that
+        // step too.
+        const bool attached = !sreq.background;
+        std::optional<std::stop_token> claimed;
+        for (int tries = 0; !claimed; ++tries) {
+            auto begun = attached
+                ? agent_jobs::begin_awaited(cap, agent_jobs::Info{info}, agent_jobs::kMaxBackground)
+                : agent_jobs::begin_limited(cap, agent_jobs::Info{info}, agent_jobs::kMaxBackground);
+            if (begun.over_limit) return over_limit();
+            claimed = std::move(begun.stop);
+            if (claimed) break;
             // Another call resumed it first (parallel calls, or the user
             // carrying it on): this prompt becomes a message to that run.
             if (auto sent = steer_run(ctx, sreq); !sent.empty()) return sent;
-            is_error = true;
-            return "task: " + id + " is already running; wait for its report or send it "
-                   "a message with task(session_id: \"" + id + "\", prompt: \"...\").";
+            // Not running either: it has just ended, and the call that
+            // waited for it is reading its report. That takes a moment, and
+            // then the run is this call's to carry on.
+            using namespace std::chrono_literals;
+            const auto cancel = ctx.merged_stop();
+            if (tries == 3 || !agent_jobs::wait_read(cap, cancel->get_token(), id, 5s)) {
+                is_error = true;
+                if (ctx.cancelled()) return "task: cancelled";
+                return "task: " + id + " has just finished and its report is still being "
+                       "read; send this again.";
+            }
         }
+        std::optional<agent_jobs::Awaiting> awaiting;
+        if (attached) awaiting.emplace(cap, id, agent_jobs::Awaiting::adopt);
         std::stop_token stop = std::move(*claimed);
         // Started by the main conversation: once it ends the user can carry
         // it on from inside its view, its report going where this one does.
@@ -2741,16 +2759,26 @@ public:
 
     // An attached run: wait for it, showing its progress on this call's card,
     // until it ends, the user moves it to the background, or the call is
-    // cancelled (which stops it, as Esc always has).
+    // cancelled (which stops it, as Esc always has). The caller holds the
+    // run's Awaiting: until this has read the report, the entry is not
+    // dropped to make room, and not replaced by a follow-up run.
     static std::string relay(const CallContext& ctx, const std::string& id, bool& is_error) {
         using namespace std::chrono_literals;
         const auto& cap = ctx.capability();
-        std::uint64_t seen = static_cast<std::uint64_t>(-1), grev = 0;
+        std::uint64_t seen = static_cast<std::uint64_t>(-1);
         std::string last_feed;
         std::size_t last_kids = 0;
         std::optional<std::chrono::steady_clock::time_point> stop_asked;
-        // The registry's revision moves on every streamed token of every
-        // run; the entry is copied only when it changed.
+        constexpr auto kWindDown = 10s;
+        // Besides the run's own changes, two things end a wait below, both
+        // events: the call's cancel and Ctrl+B. The wait used to be cut into
+        // 100 ms slices to notice the cancel, ten wakeups a second for every
+        // attached run however quiet.
+        const auto cancel = ctx.merged_stop();
+        std::stop_source either;
+        const std::stop_callback on_cancel{cancel->get_token(), [&either] { either.request_stop(); }};
+        const std::stop_callback on_background{ctx.background, [&either] { either.request_stop(); }};
+        // The entry is copied only when it changed.
         std::optional<agent_jobs::Info> info;
         for (;;) {
             auto moved = agent_jobs::find_if_moved(cap, id, seen);
@@ -2791,11 +2819,24 @@ public:
             }
             // A stopped run leaves within a step; one that doesn't (a tool
             // stuck in a syscall) must not hold the cancelled turn.
-            if (stop_asked && std::chrono::steady_clock::now() - *stop_asked > 10s) {
+            const auto asked_for = stop_asked ? std::chrono::steady_clock::now() - *stop_asked
+                                              : std::chrono::steady_clock::duration::zero();
+            if (stop_asked && asked_for > kWindDown) {
                 is_error = true;
                 return "subagent cancelled: " + id + " is still winding down";
             }
-            grev = agent_jobs::wait_past(cap, grev, 100ms);
+            // Only this run's own changes end the wait (another run's
+            // progress used to wake every waiting call), and the cancel and
+            // Ctrl+B end it at once. A token that has already fired is not
+            // waited on again: after the cancel the wait is for the run to
+            // leave, and after a Ctrl+B that moved nothing, for the cancel.
+            if (stop_asked)
+                agent_jobs::wait_moved(cap, {}, id, seen,
+                    std::chrono::ceil<std::chrono::milliseconds>(kWindDown - asked_for) + 1ms);
+            else
+                agent_jobs::wait_moved(cap,
+                    ctx.background.stop_requested() ? cancel->get_token() : either.get_token(),
+                    id, seen, 30s);
         }
     }
 

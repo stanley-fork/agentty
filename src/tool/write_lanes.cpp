@@ -3,6 +3,7 @@
 
 #include "xibe/tool/registry.hpp"
 #include "xibe/tool/util/fs_helpers.hpp"   // util::workspace_root
+#include "xibe/util/home_dir.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -39,8 +40,26 @@ constexpr std::string_view kTargetKeys[] = {
     return util::workspace_root();
 }
 
+// The path as the tool will read it. The tools trim blanks and one pair of
+// quotes and expand a leading `~` (normalize_path); a lane keyed on the raw
+// spelling made `~/a.cpp` and `/home/u/a.cpp` two lanes over one file, so two
+// writers of it ran at once.
+[[nodiscard]] std::string as_tool_reads(std::string_view s) {
+    while (!s.empty() && (s.front() == ' ' || s.front() == '\t')) s.remove_prefix(1);
+    while (!s.empty() && (s.back() == ' ' || s.back() == '\t'))  s.remove_suffix(1);
+    if (s.size() >= 2 && s.front() == s.back()
+        && (s.front() == '"' || s.front() == '\'' || s.front() == '`')) {
+        s.remove_prefix(1);
+        s.remove_suffix(1);
+    }
+    if (!s.empty() && s.front() == '~' && (s.size() == 1 || s[1] == '/'))
+        if (const fs::path home = ::xibe::util::home_dir(); !home.empty())
+            return home.string() + std::string{s.substr(1)};
+    return std::string{s};
+}
+
 [[nodiscard]] std::string canonical_lane(const fs::path& base, std::string_view raw) {
-    fs::path p{std::string{raw}};
+    fs::path p{as_tool_reads(raw)};
     if (p.is_relative() && !base.empty()) p = base / p;
     std::error_code ec;
     auto c = fs::weakly_canonical(p, ec);

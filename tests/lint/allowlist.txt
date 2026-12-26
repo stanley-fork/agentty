@@ -21,7 +21,10 @@
 # Adding one is a review.
 #
 # main(): the process root; run_main threads `cap` everywhere below it.
-runtime/main.cpp: cap_mint
+# atomic: the release crash handler's re-entrancy flag (std::atomic_flag,
+# the one type guaranteed lock-free, so usable in a signal handler). Set
+# once, never waited on.
+runtime/main.cpp: cap_mint atomic
 # The ACP server: the URL-elicitation-complete callback (MCP transport
 # thread), tool progress / update sinks and the elicit relay (tool worker
 # thread) -- all reached from threads that hold no xibe lock.

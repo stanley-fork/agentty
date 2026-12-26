@@ -20,7 +20,7 @@ import os
 import re
 import sys
 
-LIBS = ["mcp-cpp", "acp-cpp", "rag-cpp", "jsonrpc-cpp", "claybin"]
+LIBS = ["mcp-cpp", "acp-cpp", "rag-cpp", "jsonrpc-cpp", "claybin", "richpaste"]
 EXTS = (".cpp", ".hpp", ".h", ".c", ".mm", ".cc")
 
 
@@ -36,7 +36,7 @@ RULES = {
     "R1 thread":  r"std::j?thread\b(?!::)|\.detach\(\)|std::async\b|\bpthread_create\b|\bCreateThread\b"
                   r"|\b_beginthread(ex)?\b|#\s*pragma\s+omp\b|std::execution::par\b|\bdispatch_async\b",
     "R1 lock":    r"std::(shared_|recursive_|timed_|recursive_timed_)?mutex\b|condition_variable"
-                  r"|std::(unique|scoped|shared)_lock\b",
+                  r"|std::(unique|scoped|shared)_lock\b|std::lock_guard\b",
     "R1 atomic":  r"std::atomic|\batomic_flag\b",
     "R1 header":  r"#\s*include\s*<(thread|mutex|shared_mutex|future|condition_variable|atomic"
                   r"|semaphore|latch|barrier)>",
@@ -77,9 +77,53 @@ EXEMPT = {("claybin", "R5 process"), ("claybin", "R5 env")}
 # It sends nothing. Everywhere else in claybin, sockets stay banned.
 EXEMPT_FILES = {("claybin/src/plan/probe.cpp", "R5 socket")}
 
+# richpaste is NOT passive, and was not checked at all: it was missing from
+# LIBS, so its threads, lock, sleeps and forks sat outside every rule. It is
+# also a standalone tool (`rp`, and `xibe paste`), and the code below is that
+# tool's: the paste agent, the tmux and Windows clipboard polls, and its
+# process spawns. What xibe's own process reaches of it is the clipboard walk
+# (short child commands with a timeout, on a worker), the config lock, and
+# remote_forward() starting the agent for `xibe airgap`.
+#
+# This is the debt, file by file and rule by rule, so it cannot grow: a new
+# file or a new kind of use fails. Paying it down means handing richpaste its
+# spawn, clock and wait from xibe (maya), the way mcp-cpp gets its IO.
+EXEMPT_FILES |= {
+    ("richpaste/src/agent.cpp", r) for r in
+    ("R1 header", "R1 lock", "R1 thread", "R3 mutable static", "R5 sleep")
+} | {
+    ("richpaste/src/inband.cpp", r) for r in ("R1 header", "R4 clock", "R5 sleep")
+} | {
+    ("richpaste/src/clip_win.cpp", r) for r in ("R1 header", "R5 sleep")
+} | {
+    ("richpaste/src/io_posix.cpp", r) for r in ("R5 env", "R5 process")
+} | {
+    ("richpaste/src/io_win.cpp", r) for r in ("R4 clock", "R5 process", "R5 socket")
+} | {
+    ("richpaste/src/term.cpp", "R4 clock"),
+}
+
 # A mutable static / namespace-scope variable (R3). Matched per statement on a
 # line starting with `static`; const/constexpr ones and functions are fine.
 STATIC_RE = re.compile(r"^\s*static\s+(?!(inline\s+)?(const|constexpr|consteval)\b|_assert\b)")
+
+
+def digit_separator(text, i):
+    """Is the ' at i inside a number (1'000, 0xFF'FF), not a char literal?"""
+    if i == 0 or i + 1 >= len(text) or not text[i + 1].isalnum():
+        return False
+    j = i
+    while j > 0 and (text[j - 1].isalnum() or text[j - 1] in "'_."):
+        j -= 1
+    return text[j].isdigit()
+
+
+def raw_string_start(text, i):
+    """Is the R at i the start of a raw string: R"..., or LR, uR, UR, u8R?"""
+    j = i
+    while j > 0 and (text[j - 1].isalnum() or text[j - 1] == "_"):
+        j -= 1
+    return text[j:i] in ("", "L", "u", "U", "u8")
 
 
 def strip(text):
@@ -96,19 +140,24 @@ def strip(text):
             j = n if j < 0 else j + 2
             out.append("\n" * text.count("\n", i, j))
             i = j
-        elif c == "R" and i + 1 < n and text[i + 1] == '"' and (i == 0 or not (text[i - 1].isalnum() or text[i - 1] == "_")):
+        elif c == "R" and i + 1 < n and text[i + 1] == '"' and raw_string_start(text, i):
             k = text.find("(", i + 2)
             delim = text[i + 2:k]
             end = text.find(")" + delim + '"', k)
             end = n if end < 0 else end + len(delim) + 2
             out.append('""' + "\n" * text.count("\n", i, end))
             i = end
+        elif c == "'" and digit_separator(text, i):
+            # 86'400 is a number, not the start of a char literal that blanks
+            # the rest of the line.
+            i += 1
         elif c in "\"'":
             j = i + 1
             while j < n and text[j] != c and text[j] != "\n":
-                j += 2 if text[j] == "\\" else 1
+                j += 2 if text[j] == "\\" and j + 1 < n and text[j + 1] != "\n" else 1
             out.append(c + c)
-            i = j + 1
+            # An unterminated literal ends at the newline, which stays.
+            i = j + 1 if j < n and text[j] == c else j
         else:
             out.append(c)
             i += 1
@@ -152,7 +201,8 @@ def purity(root):
                     if STATIC_RE.match(stmt):
                         head = re.split(r"[=({]", stmt, maxsplit=1)[0]
                         is_fn = re.search(r"\w\s*\(", stmt) and "=" not in stmt.split("(")[0]
-                        if not is_fn and re.search(r"\w", head.replace("static", "", 1)):
+                        if (not is_fn and re.search(r"\w", head.replace("static", "", 1))
+                                and (rel, "R3 mutable static") not in EXEMPT_FILES):
                             hits.append(f"{rel}:{no}: R3 mutable static: {line.strip()}")
                             break
     if nfiles == 0:

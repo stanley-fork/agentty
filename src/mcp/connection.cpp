@@ -178,6 +178,31 @@ struct Turn {
     ~Turn() { if (held) release(busy); }
 };
 
+// A healthy connection AND this call's turn on it. The health check comes
+// before the wait for the turn, and the call ahead in line may be the one that
+// finds the server wedged: it times out, marks the connection, and leaves. A
+// call that went on with the connection it checked earlier would then sit out
+// a whole timeout of its own on a server already known dead (or talk to a
+// peer a reconnect has stopped). So look again once the turn is ours, and
+// take the reconnected one instead. Twice at most: a server that keeps dying
+// fails the call the ordinary way.
+template <class EnsureLive>
+std::expected<std::shared_ptr<Connection::Live>, std::string>
+live_turn(const maya::unlocked& cap, EnsureLive&& ensure_live, std::optional<Turn>& turn,
+          const std::stop_token& st = {}) {
+    for (int attempt = 0;; ++attempt) {
+        turn.reset();
+        auto got = ensure_live();
+        if (!got) return got;
+        turn.emplace(cap, (*got)->busy, st);
+        // Cancelled while queued behind another call on this server.
+        if (!turn->held) return std::unexpected(std::string{"cancelled"});
+        if (attempt == 1 || (!(*got)->poisoned.load(std::memory_order_acquire)
+                             && !(*got)->peer->closed(cap)))
+            return got;
+    }
+}
+
 template <class R>
 R take(std::expected<R, m::RpcError> r) {
     if (!r) throw r.error();
@@ -531,12 +556,10 @@ m::cap::Result Connection::execute(const m::cap::Request& req) {
 }
 
 m::cap::Result Connection::execute_impl(const maya::unlocked& cap, const m::cap::Request& req) {
-    auto got = ensure_live(cap);
+    std::optional<Turn> turn;
+    auto got = live_turn(cap, [&] { return ensure_live(cap); }, turn, req.stop);
     if (!got) return m::cap::Result::error(std::move(got.error()));
     auto l = std::move(*got);
-    Turn turn(cap, l->busy, req.stop);
-    // Cancelled while queued behind another call on this server.
-    if (!turn.held) return m::cap::Result::error("cancelled");
 
     l->progress.publish(std::make_shared<const Live::Progress>(Live::Progress{req.progress}));
     l->elicit.publish(req.elicit
@@ -577,9 +600,9 @@ m::cap::Result Connection::execute_impl(const maya::unlocked& cap, const m::cap:
 bool Connection::read_resource(const std::string& uri, std::vector<m::ResourceContents>& out,
                                std::string& err) {
     return entry_root([&](const maya::unlocked& cap) {
-    auto got = ensure_live(cap);
+    std::optional<Turn> turn;
+    auto got = live_turn(cap, [&] { return ensure_live(cap); }, turn);
     if (!got) { err = std::move(got.error()); return false; }
-    Turn turn(cap, (*got)->busy);
     auto r = (*got)->peer->call<m::to_server::ReadResource>(cap, m::ReadResourceParams{uri, m::Json::object()});
     if (!r) { err = std::string{"resources/read failed: "} + r.error().what(); return false; }
     out = std::move(r->contents);
@@ -591,9 +614,9 @@ bool Connection::get_prompt(const std::string& name,
                             const std::vector<std::pair<std::string, std::string>>& args,
                             m::GetPromptResult& out, std::string& err) {
     return entry_root([&](const maya::unlocked& cap) {
-    auto got = ensure_live(cap);
+    std::optional<Turn> turn;
+    auto got = live_turn(cap, [&] { return ensure_live(cap); }, turn);
     if (!got) { err = std::move(got.error()); return false; }
-    Turn turn(cap, (*got)->busy);
     m::GetPromptParams p;
     p.name = name;
     if (!args.empty()) p.arguments = args;

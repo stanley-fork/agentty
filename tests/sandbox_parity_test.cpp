@@ -30,8 +30,10 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <stop_token>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 namespace ag = xibe::tools::util::sandbox;
@@ -194,6 +196,38 @@ TEST_CASE("sandbox: xibe's own git does not run a repo's fsmonitor or hooks on t
     CHECK_FALSE(fs::exists(marker));
     fs::remove_all(repo, ec);
 }
+
+#if !MAYA_OS_WINDOWS
+// The `@` picker's prewarm runs git at startup, and quitting waits for that
+// job. It had no way to end the git it was in, so a quit in the first moments
+// waited out `git status` (seconds over a large tree) and then `git log`.
+TEST_CASE("sandbox: a stop ends xibe's own git, and none starts after it") {
+    namespace fs = std::filesystem;
+    using namespace std::chrono_literals;
+    const fs::path repo = fs::temp_directory_path() /
+        ("xibe_gitstop_" + std::to_string(static_cast<long long>(::getpid())));
+    std::error_code ec;
+    fs::remove_all(repo, ec);
+    fs::create_directories(repo, ec);
+    const auto r = repo.string();
+    REQUIRE(ag::run_git_confined(r, {"init", "-q"}, 4096, 10s).exit_code == 0);
+
+    std::stop_source quit;
+    const auto t0 = std::chrono::steady_clock::now();
+    {
+        std::jthread stopper([&quit] { std::this_thread::sleep_for(300ms); quit.request_stop(); });
+        const auto slow = ag::run_git_confined(r, {"-c", "alias.wait=!sleep 30", "wait"},
+                                               4096, 60s, {}, {}, nullptr, quit.get_token());
+        CHECK(slow.started);
+    }
+    CHECK(std::chrono::steady_clock::now() - t0 < 10s);
+
+    const auto after = ag::run_git_confined(r, {"status", "--porcelain"}, 4096, 10s,
+                                            {}, {}, nullptr, quit.get_token());
+    CHECK_FALSE(after.started);
+    fs::remove_all(repo, ec);
+}
+#endif
 
 TEST_CASE("sandbox: only refuse makes trusted files read-only; git binds follow the git switches") {
     // Warn is Allow plus a report, so a shell write to a trusted file under

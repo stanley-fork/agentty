@@ -30,15 +30,28 @@ if(NOT IS_DIRECTORY "${ROOT}")
 endif()
 
 # Verbatim from jaal's banlist.cmake — keep in sync if that file changes.
+# EVERY rule it has: a name with no pattern here was looked up as an empty
+# regex, which matches every line, so its grants (cap_mint, ten of them) could
+# never be reported stale.
 set(ban_thread       "std::j?thread([^_:]|$)")
+set(ban_os_thread    "(^|[^A-Za-z0-9_])(CreateThread|CreateRemoteThread|_beginthreadex?|pthread_create|QueueUserWorkItem|CreateThreadpool(Work|Timer|Wait|Io)|SubmitThreadpoolWork|TrySubmitThreadpoolCallback|RegisterWaitForSingleObject|CreateTimerQueueTimer|dispatch_(async|after|group_async|barrier_async|apply)[_f]*)[ \t]*[(]")
 set(ban_detach       "\\.detach\\(\\)")
 set(ban_async        "std::async[^_]")
-set(ban_mutex        "std::(shared_|recursive_|timed_)?mutex[^_]")
-set(ban_atomic       "std::atomic[^_]")
+set(ban_mutex        "std::(shared_|recursive_|timed_|shared_timed_|recursive_timed_)?mutex[^_]|(^|[^A-Za-z0-9_])pthread_(mutex|rwlock|spin)_[a-z]+[ \t]*[(]")
+set(ban_atomic       "std::atomic(_ref|_flag|_bool|_u?(char|short|int|long|llong)|_s?char|_char(8|16|32)_t|_wchar_t|_u?int(_least|_fast)?(8|16|32|64)_t|_u?int(ptr|max)_t|_size_t|_ptrdiff_t|_(un)?signed_lock_free)?([^_A-Za-z0-9]|$)")
 set(ban_thread_local "thread_local")
 set(ban_const_cast   "const_cast")
 set(ban_sink_access  "sink_access")
 set(ban_loop_key     "loop_key")
+set(ban_cap_mint     "cap_access::|thread_root[(]")
+set(ban_call_once    "std::call_once")
+set(ban_future       "std::(shared_)?future<|std::(promise|packaged_task)<")
+set(ban_atomic_wait  "(\\.|->)wait[(]([^,()]+, *std::memory_order[_a-z:]*|true|false)[)]")
+set(ban_loop_arm     "arm_key_access|loop_identity::for_tests|arm_loop_for_tests")
+set(ban_condvar      "std::condition_variable(_any)?[^_]")
+set(ban_semaphore    "std::(counting_|binary_)semaphore")
+set(ban_latch        "std::(latch|barrier)[^_]")
+set(ban_volatile     "(^|[^A-Za-z0-9_])volatile[ \t]")
 
 file(STRINGS ${ALLOW} allow_lines)
 set(dead "")
@@ -83,6 +96,10 @@ foreach(line IN LISTS allow_lines)
     find_program(GREP_EXE grep REQUIRED)
     set(unused "")
     foreach(name IN LISTS names)
+        if(NOT DEFINED ban_${name})
+            message(FATAL_ERROR "allowlist names a rule this script has no pattern for: "
+                                "${f}: ${name} (add it from jaal's banlist.cmake)")
+        endif()
         execute_process(
             COMMAND ${GREP_EXE} -E "${ban_${name}}" "${ROOT}/${f}"
             OUTPUT_VARIABLE hits

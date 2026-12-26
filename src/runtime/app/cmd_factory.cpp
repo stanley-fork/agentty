@@ -25,6 +25,7 @@
 #include "xibe/tool/bg_jobs.hpp"   // background_jobs_sub
 #include "xibe/tool/bg_job_log.hpp"   // log_text: a job's whole log
 #include "xibe/tool/agent_jobs.hpp"   // agents_sub, the Agents panel's actions
+#include "xibe/tool/bg_wait.hpp"      // waits a stop ends at once
 #include "xibe/domain/catalog.hpp"
 #include "xibe/domain/smart_cost.hpp"   // cache-aware routing
 #include "xibe/runtime/app/deps.hpp"
@@ -4160,7 +4161,7 @@ Sub codex_login_sub(std::uint64_t attempt_id) {
 Sub background_jobs_sub() {
     // A stream for the life of the app: subscribe() always returns this key,
     // so jaal keeps one run alive and fires `stop` only at teardown.
-    // wait_take wakes within half a second of a stop.
+    // wait_take ends at once on that stop.
     return Sub::stream("bg/jobs",
         [](const maya::unlocked& cap, maya::Sink<Msg> out, std::stop_token stop) {
             // While this stream drains the main conversation's inbox, a
@@ -4186,8 +4187,11 @@ Sub agents_sub() {
             constexpr auto kWindow = std::chrono::milliseconds{120};
             std::uint64_t seen = 0;
             while (!stop.stop_requested()) {
-                const auto rev = tools::agent_jobs::wait_past(cap, seen,
-                                                              std::chrono::milliseconds{500});
+                // Woken by a change or by the stop; the bound is only a net.
+                // (It was 500 ms to notice the stop: two wakeups a second
+                // for the whole life of an idle app.)
+                const auto rev = tools::agent_jobs::wait_past(cap, stop, seen,
+                                                              std::chrono::seconds{30});
                 if (rev == seen) continue;
                 if (maya::delay_for(cap, stop, kWindow)) break;
                 seen = tools::agent_jobs::revision(cap);
@@ -4201,8 +4205,8 @@ Sub jobs_list_sub() {
         [](const maya::unlocked& cap, maya::Sink<Msg> out, std::stop_token stop) {
             std::uint64_t seen = 0;
             while (!stop.stop_requested()) {
-                const auto rev = tools::bg_jobs::wait_jobs_past(cap, seen,
-                                                                std::chrono::milliseconds{500});
+                const auto rev = tools::bg_jobs::wait_jobs_past(cap, stop, seen,
+                                                                std::chrono::seconds{30});
                 if (rev == seen) continue;
                 seen = rev;
                 out.send(Msg{JobsChanged{tools::bg_jobs::jobs(cap)}});
@@ -4264,7 +4268,9 @@ Sub agent_view_sub(std::string id) {
             bool live = true;
             while (!stop.stop_requested()) {
                 // Copied only when it changed: a long run's transcript is
-                // big, and the registry's revision moves with every agent.
+                // big. What moves the wait below is this view's own kind of
+                // news: streamed text and transcript changes, not every
+                // run's card.
                 if (auto t = tools::agent_jobs::transcript_since(cap, id, sent, live)) {
                     sent = t->rev;
                     live = t->live;
@@ -4272,7 +4278,8 @@ Sub agent_view_sub(std::string id) {
                     out.send(Msg{AgentTranscript{id, std::move(*t)}});
                     if (gone) break;
                 }
-                seen = tools::agent_jobs::wait_past(cap, seen, std::chrono::milliseconds{500});
+                seen = tools::agent_jobs::wait_view_past(cap, stop, seen,
+                                                         std::chrono::milliseconds{500});
                 if (maya::delay_for(cap, stop, kWindow)) break;
             }
         }, std::move(id));

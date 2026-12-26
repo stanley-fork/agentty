@@ -40,6 +40,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <stop_token>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -139,7 +140,10 @@ struct ChildRun {
 
     /// Whole buffer so far, at most every ~80 ms and once at the end.
     std::function<void(std::string_view)> on_progress;
-    /// Polled each wake (at least every 100 ms); true stops the child.
+    /// Stops the child the moment it is requested: the stop wakes the loop.
+    std::stop_token stop;
+    /// For a caller with no token to give: polled each wake, and at least
+    /// every 100 ms while it is set; true stops the child.
     std::function<bool()> stop_requested;
     /// Given the output so far; true stops the child as "done early".
     std::function<bool(std::string_view)> stop_when;

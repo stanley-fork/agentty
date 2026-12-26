@@ -2535,6 +2535,10 @@ struct WriterState {
     std::unordered_set<std::string> merging;
     bool        stopping = false;
     bool        started  = false;   // the drain job has been posted
+    // The worker claimed by `started` is published. The claim is made in a
+    // lock body and the worker is published after it, so between the two a
+    // stop finds no worker to join; it waits on this instead.
+    bool        worker_up = false;
 };
 
 using WriterStateLock = maya::guarded<WriterState>;
@@ -2650,7 +2654,7 @@ struct AsyncWriter {
             return true;
         }, key, std::move(d), full);
         if (!r) return false;
-        if (*r) start_worker();
+        if (*r) start_worker(cap);
         return true;
     }
 
@@ -2722,7 +2726,7 @@ struct AsyncWriter {
             s.started = true;
             return true;
         }, id.value, std::move(title), renamed_at, name_is_auto);
-        if (start) start_worker();
+        if (start) start_worker(cap);
     }
 
     // Saved or queued by this process: a thread someone has open.
@@ -2749,14 +2753,22 @@ struct AsyncWriter {
     // the join is done, so a save racing this queues onto the draining
     // worker; a save that slipped in after run() exited gets a new one.
     void flush_and_stop(const maya::unlocked& cap) {
-        st.with(cap, [](WriterState& s) { s.stopping = true; });
+        // A save that has just claimed the start publishes its worker a few
+        // instructions later. Taking nothing here and starting a worker for
+        // what is pending would put two drains on the queue, and the
+        // claimant's publish would then join ours, which never exits. Bounded
+        // only so a start that threw can't hold the exit.
+        (void)st.wait_with_for(cap, std::chrono::seconds{2},
+            [](const WriterState& s) { return !s.started || s.worker_up; },
+            [](WriterState& s) { s.stopping = true; return 0; });
         if (auto g = worker.take()) g->stop(cap);
         const bool leftover = st.with(cap, [](WriterState& s) {
-            s.stopping = false;
-            s.started  = !s.pending.empty();
+            s.stopping  = false;
+            s.worker_up = false;
+            s.started   = !s.pending.empty();
             return s.started;
         });
-        if (leftover) start_worker();
+        if (leftover) start_worker(cap);
     }
 
     // Static destruction, after main. run() waits for "pending or stopping"
@@ -2772,12 +2784,13 @@ struct AsyncWriter {
     }
 
 private:
-    void start_worker() {
+    void start_worker(const maya::below<maya::leaf>& cap) {
         // Only the caller that flipped `started` gets here, so there is at
         // most one worker live at a time.
         auto g = std::make_shared<util::WorkerGroup>("persistence.async_writer");
         g->post([](const maya::unlocked& job_cap, std::stop_token) { run(job_cap); });
         worker.publish(std::move(g));
+        st.with(cap, [](WriterState& s) { s.worker_up = true; });
     }
 
     struct Next { std::string key; SaveJob job; };
@@ -4396,11 +4409,13 @@ void save_settings_locked(persistence::Held held, const store::Settings& s) {
     // (save_settings omits defaults on purpose, and load reads `effort: ""`
     // as auto). Key-level is coarse but has no such failure mode: `ui` moves
     // as a unit, which is how the user edits it anyway.
+    bool on_disk = false;
+    json disk = json::object();
     {
         std::error_code ec;
         const fs::path path = data_dir() / "settings.json";
-        json disk = json::object();
         if (fs::exists(path, ec)) {
+            on_disk = true;
             std::ifstream ifs(path);
             bool readable = static_cast<bool>(ifs);
             if (readable) { try { ifs >> disk; } catch (...) { readable = false; } }
@@ -4524,6 +4539,17 @@ void save_settings_locked(persistence::Held held, const store::Settings& s) {
                 j[key] = it.value();
             }
         }
+    }
+
+    // Nothing to write: the file already holds exactly this document. Quit
+    // saves on every exit and `-m` on every launch, and each write is a
+    // temp file, two fsyncs and a rename (6-14 ms on an SSD, far more on a
+    // slow disk) that the first frame or the exit then waits for. Compared
+    // as values under the same file lock the write would take, so a sibling
+    // cannot change the file between this check and a write we skip.
+    if (on_disk && j == disk) {
+        loaded_baseline().store(j);
+        return;
     }
 
     // A failed settings write silently discards the user's provider keys,

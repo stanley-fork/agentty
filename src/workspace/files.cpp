@@ -311,9 +311,12 @@ using GitTags = std::unordered_map<std::string, GitTag>;
 // Built once at prewarm, read on every filter: a snapshot, no lock.
 maya::snapshot<GitTags>& git_status_map() { static maya::snapshot<GitTags> m; return m; }
 
-void build_git_signals() {
+// `stop` (the prewarm's, at quit) ends the git that is running and skips the
+// rest: quitting used to wait for both commands, and `status` over a large
+// tree takes seconds.
+void build_git_signals(std::stop_token stop = {}) {
     const auto root = tools::util::project_root();
-    if (root.empty()) return;
+    if (root.empty() || stop.stop_requested()) return;
     // The sandbox covers the whole repo: project_root() may be a subdirectory
     // (launched in build/), and a sandbox rooted there cannot see the .git
     // above it. git still runs in `root`, so paths stay relative to it.
@@ -322,6 +325,7 @@ void build_git_signals() {
     tools::util::handoff::TrustedSnapshot walked;
     if (tools::util::sandbox::is_active())
         walked = tools::util::handoff::snapshot_trusted(box.empty() ? root.string() : box);
+    if (stop.stop_requested()) return;
     std::unordered_map<std::string, GitTag> tags;
 
     // 1. Working-tree status. NEWLINE-separated (NOT -z: the subprocess
@@ -330,7 +334,7 @@ void build_git_signals() {
     auto st = tools::util::sandbox::run_git_confined(
         root.string(), {"-c", "core.quotePath=false",
                         "status", "--porcelain", "--untracked-files=all"},
-        512 * 1024, std::chrono::seconds{8}, {}, box, &walked);
+        512 * 1024, std::chrono::seconds{8}, {}, box, &walked, stop);
     if (st.started && st.exit_code == 0) {
         std::istringstream in(st.output);
         std::string line;
@@ -355,7 +359,7 @@ void build_git_signals() {
     auto touched = tools::util::sandbox::run_git_confined(
         root.string(), {"-c", "core.quotePath=false",
                         "log", "--name-only", "--pretty=format:", "-n", "20"},
-        1024 * 1024, std::chrono::seconds{8}, {}, box, &walked);
+        1024 * 1024, std::chrono::seconds{8}, {}, box, &walked, stop);
     if (touched.started && touched.exit_code == 0) {
         std::istringstream in(touched.output);
         std::string line;
@@ -365,6 +369,8 @@ void build_git_signals() {
         }
     }
 
+    // Half an answer is not published: the next build is whole.
+    if (stop.stop_requested()) return;
     git_status_map().store(std::move(tags));
 }
 
@@ -437,7 +443,7 @@ void prewarm_workspace_files(std::stop_token stop, std::size_t cap) {
     // Git signals first (fast, ~two git invocations) so the file list is
     // already git-aware the instant it publishes — a blank `@` leads with
     // your dirty files from the very first open.
-    build_git_signals();
+    build_git_signals(stop);
     auto files = build_file_list(cap, stop);
     if (!stop.stop_requested()) g_files.store(std::move(files));
 }

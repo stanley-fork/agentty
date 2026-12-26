@@ -23,6 +23,7 @@
 #include <fstream>
 #include <iterator>
 #include <string>
+#include <sys/stat.h>
 #include <unistd.h>
 
 namespace fs = std::filesystem;
@@ -680,4 +681,49 @@ TEST_CASE("settings round-trip: background_notify survives a reload; junk reads 
     xibe::store::Settings quiet;
     quiet.background_notify = "off";
     CHECK(persistence::debug_unknown_written_settings_keys(quiet).empty());
+}
+
+TEST_CASE("settings save: a record that is already on disk is not written again") {
+    // Quit saves on every exit and `-m` on every launch. Each write is a temp
+    // file, two fsyncs and a rename that the exit or the first frame waits
+    // for, so a save that would change nothing must not touch the file. The
+    // atomic write renames a NEW inode in; the same inode means no write.
+    TmpHome home{"unchanged"};
+    const fs::path file = home.dir / "settings.json";
+    const auto inode = [&] {
+        struct stat st{};
+        REQUIRE(::stat(file.c_str(), &st) == 0);
+        return st.st_ino;
+    };
+    xibe::store::Settings s;
+    s.compact_at = xibe::CompactAt::Pct65;
+    s.ui.scrollback = up::Scrollback::Tiny;
+    const auto first = save_and_reload(s);
+    const auto written = inode();
+
+    (void)save_and_reload(first);
+    CHECK(inode() == written);
+    (void)save_and_reload(first);
+    CHECK(inode() == written);
+
+    // A real change is still written, and so is the change back.
+    auto changed = first;
+    changed.compact_at = xibe::CompactAt::Off;
+    CHECK(save_and_reload(changed).compact_at == xibe::CompactAt::Off);
+    const auto rewritten = inode();
+    CHECK(rewritten != written);
+    CHECK(save_and_reload(first).compact_at == xibe::CompactAt::Pct65);
+    CHECK(inode() != rewritten);
+
+    // A sibling's edit made since our load is on disk and stays there: the
+    // merge adopts it, the document then equals the file, nothing is written.
+    std::string text;
+    { std::ifstream f(file); text.assign(std::istreambuf_iterator<char>{f}, {}); }
+    const auto brace = text.find('{');
+    REQUIRE(brace != std::string::npos);
+    text.insert(brace + 1, R"("background_notify":"off",)");
+    { std::ofstream f(file, std::ios::trunc); f << text; }
+    const auto sibling = inode();
+    CHECK(save_and_reload(first).background_notify == "off");
+    CHECK(inode() == sibling);
 }

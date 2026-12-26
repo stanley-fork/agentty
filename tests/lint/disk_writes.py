@@ -66,6 +66,24 @@ RULES = {
 }
 
 
+def digit_separator(code, i):
+    """Is the ' at i inside a number (1'000, 0xFF'FF), not a char literal?"""
+    if i == 0 or i + 1 >= len(code) or not code[i + 1].isalnum():
+        return False
+    j = i
+    while j > 0 and (code[j - 1].isalnum() or code[j - 1] in "'_."):
+        j -= 1
+    return code[j].isdigit()
+
+
+def raw_string_start(code, i):
+    """Is the R at i the start of a raw string: R"..., or LR, uR, UR, u8R?"""
+    j = i
+    while j > 0 and (code[j - 1].isalnum() or code[j - 1] == "_"):
+        j -= 1
+    return code[j:i] in ("", "L", "u", "U", "u8")
+
+
 def strip(code):
     """Blank comments and string literals, keeping line structure."""
     out, i, n = [], 0, len(code)
@@ -79,13 +97,26 @@ def strip(code):
             j = n if j < 0 else j + 2
             out.append("\n" * code.count("\n", i, j))
             i = j
+        elif c == "R" and code.startswith('"', i + 1) and raw_string_start(code, i):
+            # A raw string runs to its own delimiter, across lines and quotes.
+            k = code.find("(", i + 2)
+            k = n if k < 0 else k
+            end = code.find(")" + code[i + 2:k] + '"', k)
+            end = n if end < 0 else end + (k - i - 2) + 2
+            out.append('"' + "\n" * code.count("\n", i, end) + '"')
+            i = end
+        elif c == "'" and digit_separator(code, i):
+            # 86'400 is a number. Read as a char literal it used to blank
+            # everything up to the next quote in the file, however far, and
+            # every rule here was blind to the code in between.
+            i += 1
         elif c == '"' or c == "'":
-            # Blank the literal but keep any newlines (raw strings span lines).
+            # An ordinary literal ends on its line.
             q, j = c, i + 1
-            while j < n and code[j] != q:
-                j += 2 if code[j] == "\\" else 1
-            out.append(q + "\n" * code.count("\n", i, j) + q)
-            i = j + 1
+            while j < n and code[j] != q and code[j] != "\n":
+                j += 2 if code[j] == "\\" and j + 1 < n and code[j + 1] != "\n" else 1
+            out.append(q + q)
+            i = j + 1 if j < n and code[j] == q else j
         else:
             out.append(c)
             i += 1

@@ -93,6 +93,10 @@ struct Sessions {
     // so a generic $/cancel_request can cancel the right turn. Set in
     // on_prompt, erased when the turn settles.
     std::unordered_map<std::string, std::string> reqid_to_session;
+    // Sessions removed by session/delete. A turn copies its thread out under
+    // the lock and writes it after, so a write can land behind the delete;
+    // the writer looks here afterwards and takes it back.
+    std::set<std::string> deleted;
 };
 
 class AgentServer : public std::enable_shared_from_this<AgentServer> {
@@ -197,6 +201,8 @@ private:
     // Trip these cancel handles, then wake anyone waiting in acquire_turn.
     void cancel_tokens(const maya::below<maya::leaf>& cap,
                        std::vector<std::shared_ptr<http::CancelToken>> toks);
+    // Was this session removed by session/delete (and not opened again)?
+    bool deleted(const maya::below<maya::leaf>& cap, const std::string& id);
     // Erase a session and cancel its running + queued turns (close/delete).
     void drop_session(const Cap& cap, const std::string& sid);
 

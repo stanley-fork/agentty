@@ -8,6 +8,7 @@
 
 #include "xibe/tool/mcp_tools_bridge.hpp"
 #include "xibe/tool/bg_jobs.hpp"
+#include "xibe/tool/bg_wait.hpp"
 #include "xibe/tool/util/exec.hpp"   // the host's one way to run a program
 #include "xibe/tool/mcp_tools_backends.hpp"
 
@@ -49,6 +50,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -646,6 +648,12 @@ struct BgJobsState {
     // Every adopted job, for the user (^D); outlives its Watch.
     std::vector<bg_jobs::Job>    jobs;
     std::uint64_t                jobs_rev = 0;
+    // Jobs the user is stopping right now (claim_stop .. settle_user_stop),
+    // and the end report of one that ended by itself meanwhile, with its
+    // Watch already forgotten by the stop: kept until the stop's outcome
+    // says whether it is the word the model gets.
+    std::set<std::string>                user_stopping;
+    std::map<std::string, bg_jobs::Done> orphan;
 
     bg_jobs::Job* job(std::string_view id) {
         for (auto& j : jobs) if (j.id == id) return &j;
@@ -702,7 +710,24 @@ void bg_on_end(const maya::unlocked& cap, std::string id, mt::JobEnd e) {
         // The list first: it shows a job's end whether or not the model saw it.
         s.job_ended(id, e.code, e.tail);
         auto it = s.watching.find(id);
-        if (it == s.watching.end()) return;   // forgotten: the model saw it
+        if (it == s.watching.end()) {
+            // Forgotten: the model saw it. Unless it was the USER's stop
+            // that forgot it and this end is not that stop's doing; the
+            // stop sorts that out (settle_user_stop).
+            if (s.user_stopping.contains(id))
+                if (const auto* j = s.job(id)) {
+                    bg_jobs::Done d;
+                    d.id           = id;
+                    d.command      = j->command;
+                    d.code         = e.code;
+                    d.elapsed_ms   = e.elapsed.count();
+                    d.tail         = std::move(e.tail);
+                    d.reader       = j->reader;
+                    d.conversation = j->conversation;
+                    s.orphan[id]   = std::move(d);
+                }
+            return;
+        }
         bg_jobs::Done d;
         d.id         = id;
         d.command    = it->second.command;
@@ -1171,11 +1196,13 @@ bool has_for(const BgJobsState& s, std::string_view reader) {
 
 std::vector<Done> wait_take(const maya::unlocked& cap, std::stop_token stop,
                             std::string_view reader) {
-    // Sliced so a stop is seen within half a second; reports wake the wait
-    // at once (the guarded notifies on every with()).
+    // A report wakes the wait at once (the guarded notifies on every with()),
+    // and so does the stop; the bound is only a net. It was 500 ms, to notice
+    // the stop: two wakeups a second for the life of an idle app, and a quit
+    // that waited out the rest of a slice.
     while (!stop.stop_requested()) {
-        auto [got, ok] = bg_state().wait_with_for(cap, std::chrono::milliseconds{500},
-            [](const BgJobsState& s, std::string r) { return has_for(s, r); },
+        auto [got, ok] = bg_state().wait_with_for(cap, stop, std::chrono::seconds{30},
+            [](const BgJobsState& s, const std::string& r) { return has_for(s, r); },
             [](BgJobsState& s, std::string r) { return take_for(s, r); },
             std::string{reader});
         (void)ok;
@@ -1214,9 +1241,14 @@ std::vector<Job> jobs(const maya::unlocked& cap) {
 
 std::uint64_t wait_jobs_past(const maya::unlocked& cap, std::uint64_t since,
                              std::chrono::milliseconds d) {
-    auto [rev, ok] = bg_state().wait_with_for(cap, d,
+    return wait_jobs_past(cap, std::stop_token{}, since, d);
+}
+
+std::uint64_t wait_jobs_past(const maya::unlocked& cap, std::stop_token stop, std::uint64_t since,
+                             std::chrono::milliseconds d) {
+    auto [rev, ok] = bg_state().wait_read_for(cap, std::move(stop), d,
         [](const BgJobsState& s, std::uint64_t n) { return s.jobs_rev > n; },
-        [](BgJobsState& s, std::uint64_t) { return s.jobs_rev; },
+        [](const BgJobsState& s, std::uint64_t) { return s.jobs_rev; },
         since);
     (void)ok;
     return rev;
@@ -1227,8 +1259,36 @@ std::optional<Job> claim_stop(const maya::unlocked& cap, const std::string& id) 
         auto* j = s.job(id);
         if (!j || !j->running || j->by_user) return std::nullopt;
         j->by_user = true;
+        s.user_stopping.insert(id);
         return *j;
     }, id);
+}
+
+void settle_user_stop(const maya::unlocked& cap, const std::string& id, UserStop how) {
+    bg_state().with(cap, [](BgJobsState& s, std::string id, UserStop how) {
+        s.user_stopping.erase(id);
+        auto orphan = s.orphan.extract(id);
+        if (how == UserStop::Stopped) return;   // the caller's notice is the word
+        auto* j = s.job(id);
+        if (!j) return;
+        j->by_user = false;                     // not the user's doing after all
+        if (how == UserStop::Failed) return;    // the model stopped it, and knows
+        j->let_go = false;
+        if (!orphan.empty()) {
+            // It ended after the stop had forgotten its report: here it is.
+            s.deliver(std::move(orphan.mapped()));
+        } else if (j->running) {
+            // Reaped, but its end hasn't been reported yet: watch it again,
+            // so that report is delivered when it comes.
+            auto& w = s.watching[id];
+            w.reader       = j->reader;
+            w.command      = j->command;
+            w.conversation = j->conversation;
+            w.started      = j->started;
+            w.adopted      = true;
+        }
+        // Otherwise its end was reported before the stop forgot anything.
+    }, id, how);
 }
 
 }  // namespace bg_jobs

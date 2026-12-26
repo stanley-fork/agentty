@@ -4,6 +4,7 @@
 
 #include "xibe/tool/bg_jobs.hpp"
 #include "xibe/tool/bg_job_log.hpp"
+#include "xibe/tool/bg_wait.hpp"
 
 #include <algorithm>
 #include <fstream>
@@ -128,8 +129,15 @@ bool stop_by_user(const maya::unlocked& cap, const std::string& id) {
     ctx.conversation = job->conversation;
     const auto r = tool::DynamicDispatch::execute(cap, "process_stop",
                                                   nlohmann::json{{"id", id}}, ctx);
-    // "Reaped": it ended by itself a moment before, and has said so.
-    if (!r || !r->text.starts_with("Stopped ")) return false;
+    // The session was gone: the model stopped it first, and was told.
+    if (!r) { settle_user_stop(cap, id, UserStop::Failed); return false; }
+    // "Reaped": it ended by itself a moment before. Its own end report is
+    // the word the model gets, and the stop above forgot it on the way in.
+    if (!r->text.starts_with("Stopped ")) {
+        settle_user_stop(cap, id, UserStop::EndedItself);
+        return false;
+    }
+    settle_user_stop(cap, id, UserStop::Stopped);
     Done d;
     d.id           = id;
     d.command      = job->command;

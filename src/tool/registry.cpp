@@ -102,8 +102,10 @@ std::vector<ToolDef> build_native_registry() {
 // generation is rebuilt from the MCP pool's current authoritative snapshot.
 std::vector<ToolDef> connect_initial_mcp() {
     if (!mcp::mcp_config_present()) return {};
-    static mcp::PoolHandle s_pool;
-    return mcp::mcp_tools(s_pool);
+    // The bridge owns the pool (and release_servers() ends it at quit); a
+    // handle kept here would keep the first pool's servers up for good.
+    mcp::PoolHandle pool;
+    return mcp::mcp_tools(pool);
 }
 
 } // namespace
@@ -208,7 +210,13 @@ std::shared_ptr<const Snapshot> refresh_wire_cache(Connect may = Connect::May) {
         if (cur && !cur->stale && cur->generation == generation) return cur;
 
         std::vector<ToolDef> external;
-        if (generation != 0 && may == Connect::Never && cur && !cur->stale) {
+        // The first connect's tools stand in only until the first reload
+        // drops them. After that a pool at generation 0 is one a reload has
+        // just installed and not yet numbered: it is projected like any
+        // other, where it used to be read as "no tools" and a turn starting
+        // in that moment was offered none of its MCP servers.
+        const auto init = generation == 0 ? initial_mcp().current() : nullptr;
+        if (!init && may == Connect::Never && cur && !cur->stale) {
             // Only the generation moved: a server sent list_changed, and the
             // rebuild would run tools/list on it. The UI thread doesn't wait
             // on that; it keeps this snapshot and the next worker access
@@ -216,11 +224,7 @@ std::shared_ptr<const Snapshot> refresh_wire_cache(Connect may = Connect::May) {
             // rebuilds here: that reads cached lists, no network.)
             return cur;
         }
-        if (generation == 0) {
-            if (auto init = initial_mcp().current()) external = *init;
-        } else {
-            external = mcp::mcp_tools_live();
-        }
+        external = init ? *init : mcp::mcp_tools_live();
 
         std::vector<ToolDef> tools;
         tools.reserve(native_registry().size() + external.size());
@@ -435,6 +439,10 @@ std::size_t reload_mcp_plugins() {
     for (;;) {
         state.fetch_and(~kPending);
         n = mcp::mcp_reload();
+        // The first connect's tools are served only until the first reload.
+        // Left in place they come back as the catalog whenever a reload ends
+        // with no pool (the last server removed), naming servers that are gone.
+        initial_mcp().publish(nullptr);
         invalidate_catalog();
         unsigned s = state.load();
         bool again = false;

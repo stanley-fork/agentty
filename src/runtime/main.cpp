@@ -82,6 +82,7 @@
 #include <maya/widget/xibe/look.hpp>
 #include <maya/host/run.hpp>   // maya::run: the jaal host
 #include <maya/platform/io.hpp>   // query_terminal_size (sandbox banner)
+#include <maya/terminal/tmux.hpp> // prewarm
 #include "xibe/util/legacy_env.hpp"
 #include "xibe/runtime/app/host.hpp"   // xibe::app::Host
 #include "xibe/runtime/mem.hpp"        // tune_allocator
@@ -1590,6 +1591,11 @@ int run_main(int argc, char** argv, const maya::unlocked& cap) {
     // headless `run`, `acp` or `mcp-serve` takes -m for that process only;
     // saving it would change the model the TUI opens on.
     const bool interactive = args.subcommand.empty();
+    // Under tmux the terminal setup needs an answer from the tmux server
+    // (~5 ms). Ask now, so it is answered while the settings, sandbox and
+    // providers below are set up, rather than waited for before the first
+    // frame.
+    if (interactive) maya::tmux::prewarm();
     if (!args.cli_model.empty() && args.subcommand != "acp") {
         if (interactive) {
             auto s = persistence::load_settings(::xibe::IoAccess::grant());

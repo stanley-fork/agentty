@@ -30,8 +30,52 @@ endif()
 function(code_of path out)
     file(READ "${path}" s)
     # Literals first, so a // or /* inside one isn't taken for a comment.
-    string(REGEX REPLACE "R\"([^(]*)\\([^)]*\\)[^\"]*\"" "\"\"" s "${s}")
+    #
+    # Raw strings one at a time, each to ITS delimiter, newlines kept. The
+    # single regex this replaces took any `R"` for a raw string, and the end
+    # of an ordinary literal is one: after getenv("EDITOR") it blanked code
+    # up to the next `(...)..."`, lines later, and dropped those newlines, so
+    # a jaal name in between was never seen.
+    #
+    # An opener is `R"` that starts a token (after an encoding prefix or
+    # nothing), not the R that ends an identifier or the `"R"` of a literal
+    # seen from its closing quote. One with no closer is not a raw string
+    # (this runs before comments are stripped, and a comment may mention
+    # one): it is marked and left in place, where it used to blank the rest
+    # of the file and pass it unread.
+    string(ASCII 1 not_raw)
+    while(s MATCHES "(^|[^A-Za-z0-9_])(u8|u|U|L)?R\"([^ ()\\\\\n\"]*)\\(")
+        set(open "${CMAKE_MATCH_0}")
+        set(close ")${CMAKE_MATCH_3}\"")
+        string(LENGTH "${CMAKE_MATCH_1}" lead_len)
+        string(FIND "${s}" "${open}" a)
+        math(EXPR a "${a} + ${lead_len}")
+        string(SUBSTRING "${s}" 0 ${a} head)
+        string(SUBSTRING "${s}" ${a} -1 tail)
+        string(FIND "${tail}" "${close}" b)
+        if(b EQUAL -1)
+            string(FIND "${tail}" "R\"" r)
+            math(EXPR r "${r} + 1")
+            string(SUBSTRING "${tail}" 0 ${r} kept)
+            string(SUBSTRING "${tail}" ${r} -1 rest)
+            set(s "${head}${kept}${not_raw}${rest}")
+            continue()
+        endif()
+        string(LENGTH "${close}" close_len)
+        math(EXPR b_len "${b} + ${close_len}")
+        string(SUBSTRING "${tail}" 0 ${b_len} body)
+        string(SUBSTRING "${tail}" ${b_len} -1 rest)
+        string(REGEX REPLACE "[^\n]" "" nl "${body}")
+        set(s "${head}\"\"${nl}${rest}")
+    endwhile()
     string(REGEX REPLACE "\"([^\"\\\\\n]|\\\\.)*\"" "\"\"" s "${s}")
+    # 86'400 is a number: without this its ' opened a char literal that ran
+    # to the next quote on the line and blanked the code between. Only inside
+    # a token that starts with a digit: u8'a' and case'a' have a hex digit on
+    # both sides of the quote too. Once per separator.
+    while(s MATCHES "[^A-Za-z0-9_'][0-9][0-9a-fA-FxXbB.]*'[0-9a-fA-F]")
+        string(REGEX REPLACE "([^A-Za-z0-9_'][0-9][0-9a-fA-FxXbB.]*)'([0-9a-fA-F])" "\\1\\2" s "${s}")
+    endwhile()
     string(REGEX REPLACE "'([^'\\\\\n]|\\\\.)*'" "''" s "${s}")
     string(REGEX REPLACE "//[^\n]*" "" s "${s}")
     # /* ... */ may span lines: replace each block with as many newlines.

@@ -26,6 +26,7 @@
 #include <chrono>
 #include <functional>
 #include <optional>
+#include <stop_token>
 #include <variant>
 #include <string>
 #include <string_view>
@@ -100,6 +101,9 @@ struct SubprocessOptions {
     // This keeps callers such as a provider bridge responsive to UI cancel
     // without coupling this low-level utility to a particular token type.
     std::function<bool()> stop_requested;
+    // The same for a caller that has a token: the stop itself wakes the
+    // supervise loop, so the child ends at once and nothing is polled.
+    std::stop_token stop;
 
     // Bytes written to the child's stdin, then closed. Empty = /dev/null,
     // which is what every tool gets: nothing a tool runs should read the

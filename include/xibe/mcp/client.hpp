@@ -54,11 +54,12 @@ namespace xibe::mcp {
 // when to use them), by server name. Capped per server; empty ones omitted.
 [[nodiscard]] std::vector<std::pair<std::string, std::string>> mcp_server_instructions();
 
-// Opaque, reference-counted handle keeping all connected MCP servers alive
-// for the lifetime of the process. The ToolDef execute() closures returned by
-// mcp_tools() capture a copy of this (a shared_ptr), so the connections —
-// each owning a spawned child process + its stdio transport + an mcp::Client
-// — survive exactly as long as some tool can still be invoked. Defined in
+// Opaque, reference-counted handle on the connected MCP servers. The bridge
+// owns the pool (one process-wide handle, replaced on reload and dropped by
+// release_servers()); a ToolDef's execute() refers to it weakly and holds it
+// only for the length of a call, so the connections — each owning a spawned
+// child process + its stdio transport + an mcp::Client — end when the pool
+// is replaced or released, once no call is in flight. Defined in
 // src/mcp/bridge.cpp; callers treat it as a token they hold but never inspect.
 struct ConnectionPool;
 using PoolHandle = std::shared_ptr<const ConnectionPool>;

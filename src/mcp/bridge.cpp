@@ -157,6 +157,24 @@ PoolHandle current_pool() {
     return g_pool().current();
 }
 
+// The pool a projected tool runs against. A tool does NOT own the pool it was
+// projected from: the catalog keeps tools for as long as it is published, and
+// the first catalog is kept for good, so a tool that owned its pool kept every
+// server of a replaced pool running beside the new ones and made
+// release_servers() at quit drop a handle that freed nothing. The pool belongs
+// to g_pool; a call holds it for the length of the call. A tool projected
+// from a pool that has since been replaced routes through the current one
+// (dispatch is by name).
+using PoolRef = std::weak_ptr<const ConnectionPool>;
+PoolHandle pool_for_call(const PoolRef& projected_from) {
+    if (auto p = projected_from.lock()) return p;
+    return current_pool();
+}
+tools::ExecResult not_connected() {
+    return std::unexpected(tools::ToolError::subprocess(
+        "MCP servers are not connected (they were reloaded or xibe is quitting)"));
+}
+
 std::chrono::milliseconds call_timeout() {
     constexpr const char* kVar = "XIBE_MCP_TIMEOUT_MS";
     const auto v = util::env_num<long long>(kVar);
@@ -782,8 +800,10 @@ tools::ToolDef make_tool(PoolHandle pool, const ::mcp::Tool& t,
     def.always_expose = policy.pin.contains(mcp_bare_name(exposed));
     def.output_truncation = tools::OutputTruncation::HeadTail;
 
-    def.execute = [pool, exposed, limit](const maya::unlocked&, const json& args,
+    def.execute = [ref = PoolRef{pool}, exposed, limit](const maya::unlocked&, const json& args,
                                          const tools::CallContext& ctx) -> tools::ExecResult {
+        const PoolHandle pool = pool_for_call(ref);
+        if (!pool) return not_connected();
         try {
             ::mcp::cap::Result r;
             // Registry dispatch resolves a provider through its own
@@ -846,7 +866,9 @@ tools::ToolDef make_read_resource_tool(PoolHandle pool) {
     def.origin_id = "resources";
     def.scheduling_effects = def.effects;
     def.max_output_chars = 30'000;
-    def.execute = [pool](const maya::unlocked&, const json& args, const tools::CallContext&) -> tools::ExecResult {
+    def.execute = [ref = PoolRef{pool}](const maya::unlocked&, const json& args, const tools::CallContext&) -> tools::ExecResult {
+        const PoolHandle pool = pool_for_call(ref);
+        if (!pool) return not_connected();
         const std::string uri = args.is_object() ? args.value("uri", std::string{}) : std::string{};
         const bool want_list  = uri.empty() || (args.is_object() && args.value("list", false));
         try {
@@ -957,7 +979,9 @@ tools::ToolDef make_get_prompt_tool(PoolHandle pool) {
     def.origin_id = "prompts";
     def.scheduling_effects = def.effects;
     def.max_output_chars = 30'000;
-    def.execute = [pool](const maya::unlocked&, const json& args, const tools::CallContext&) -> tools::ExecResult {
+    def.execute = [ref = PoolRef{pool}](const maya::unlocked&, const json& args, const tools::CallContext&) -> tools::ExecResult {
+        const PoolHandle pool = pool_for_call(ref);
+        if (!pool) return not_connected();
         const std::string name = args.is_object() ? args.value("name", std::string{}) : std::string{};
         const bool want_list   = name.empty() || (args.is_object() && args.value("list", false));
         try {
@@ -1372,7 +1396,13 @@ std::vector<tools::ToolDef> build_pool(const maya::unlocked& cap, PoolHandle& ou
     // every user server, while every surface that lists servers still showed
     // them. You saw your server, and it never ran.
     const auto config = read_config_servers();
-    if (config.empty()) return out;       // no config → zero work, zero tools
+    if (config.empty()) {
+        // No servers any more (the last one was removed): the pool that is
+        // up has to go, or its servers keep running and the model keeps
+        // being offered their tools. With none up this publishes nothing.
+        g_retired().publish(g_pool().replace(nullptr));
+        return out;                       // no config → zero work, zero tools
+    }
 
     // ── Untrusted-workspace spawn gate (security) ────────────────────
     // A project-local ./.xibe/mcp.json can ride in on a cloned repo, and

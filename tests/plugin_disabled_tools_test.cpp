@@ -187,6 +187,22 @@ int main() {
         check(found, "command-less server still appears in the model");
     }
 
+    // 7. Removing the last server takes its tools away. The reload used to
+    //    find an empty config and leave the old pool up: the server kept
+    //    running and the model was still offered its tools.
+    {
+        { std::ofstream f(cfg);
+          f << R"({"mcpServers":{"demo":{"command":")" << date_server.string() << R"("}}})"; }
+        (void)tools::reload_mcp_plugins();
+        check(tools::find("mcp__demo__current_date").def != nullptr,
+              "the server's tool is callable while it is configured");
+        { std::ofstream f(cfg); f << R"({"mcpServers":{}})"; }
+        (void)tools::reload_mcp_plugins();
+        (void)tools::wire_tools();   // a worker access: rebuilds the catalog
+        check(tools::find("mcp__demo__current_date").def == nullptr,
+              "removing the last server removes its tools");
+    }
+
     fs::remove_all(tmp);
     if (g_fails == 0) { std::printf("\nAll disabled-tools tests passed.\n"); return 0; }
     std::printf("\n%d disabled-tools test(s) FAILED.\n", g_fails);

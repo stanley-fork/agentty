@@ -55,6 +55,7 @@ SubprocessResult run_via_child(std::vector<std::string> argv, const SubprocessOp
     }();
     run.max_output_bytes = opts.max_bytes;
     run.stop_requested   = opts.stop_requested;
+    run.stop             = opts.stop;
     run.stdin_data       = opts.stdin_data;
     run.split_stderr     = opts.split_stderr;
     if (opts.on_progress)

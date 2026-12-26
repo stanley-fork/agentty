@@ -21,6 +21,10 @@
 #include "xibe/store/store.hpp"
 #include "xibe/tool/bg_jobs.hpp"
 #include "xibe/tool/bg_job_log.hpp"
+#include "xibe/tool/bg_wait.hpp"
+#include <iterator>
+#include <stop_token>
+#include <thread>
 #include <filesystem>
 #include "agtest_fx.hpp"
 #include "xibe/tool/registry.hpp"
@@ -538,6 +542,113 @@ TEST_CASE("bg list: a job that ends, or that the model stops, is listed as ended
         CHECK(j->stopped());                    // not a failure: the model stopped it
         CHECK_FALSE(j->failed());
         CHECK(bg::take(cap, reader).empty());   // the model saw that end itself
+    });
+}
+
+namespace {
+// Wait (bounded) until the job's log on disk has `text`: its pump has it too.
+bool logged(const maya::unlocked& cap, const std::string& id, const std::string& text) {
+    std::uint64_t seen = 0;
+    for (int i = 0; i < 100; ++i) {
+        if (const auto j = listed(cap, id)) {
+            std::ifstream f(j->log);
+            const std::string all{std::istreambuf_iterator<char>(f), {}};
+            if (all.find(text) != std::string::npos) return true;
+        }
+        seen = bg::wait_jobs_past(cap, seen, std::chrono::milliseconds{50});
+    }
+    return false;
+}
+}  // namespace
+
+// Asking a session "are you done?" used to be a zero-byte read, which took
+// everything unread and returned none of it. process_stop asked before it
+// stopped, so its reply ("its final output") was missing whatever the program
+// had printed since the last poll; a poll of a mistyped id asked EVERY
+// session, to name the live ones in its hint, and emptied them all.
+TEST_CASE("bg jobs: stopping a job, or mistyping an id, loses none of its unread output") {
+    maya::thread_root([](const maya::unlocked& cap) {
+        tools::CallContext ctx;
+        ctx.reader = "test:unread";
+
+        const auto a = start_job(cap, "sleep 0.5; echo LATE-LINE-A; exec sleep 30", ctx.reader);
+        REQUIRE(logged(cap, a, "LATE-LINE-A"));
+        auto stopped = tool::DynamicDispatch::execute(cap, "process_stop",
+                                                      nlohmann::json{{"id", a}}, ctx);
+        REQUIRE(stopped.has_value());
+        CHECK(stopped->text.starts_with("Stopped "));
+        CHECK(stopped->text.find("LATE-LINE-A") != std::string::npos);
+
+        const auto b = start_job(cap, "sleep 0.5; echo LATE-LINE-B; exec sleep 30", ctx.reader);
+        REQUIRE(logged(cap, b, "LATE-LINE-B"));
+        auto wrong = tool::DynamicDispatch::execute(cap, "process_poll",
+                                                    nlohmann::json{{"id", "proc-nope"}}, ctx);
+        REQUIRE_FALSE(wrong.has_value());
+        CHECK(wrong.error().detail.find(b) != std::string::npos);   // the hint names it
+        auto polled = tool::DynamicDispatch::execute(cap, "process_poll",
+                                                     nlohmann::json{{"id", b}, {"wait_ms", 0}}, ctx);
+        REQUIRE(polled.has_value());
+        CHECK(polled->text.find("LATE-LINE-B") != std::string::npos);
+        REQUIRE(tool::DynamicDispatch::execute(cap, "process_stop",
+                                               nlohmann::json{{"id", b}}, ctx).has_value());
+        (void)bg::take(cap, ctx.reader);
+    });
+}
+
+// The watchers of background work wait on its state for the life of the app.
+// They sliced that wait to notice their stop, and quitting xibe then waited
+// out the rest of a slice (up to half a second) for a watcher that was asleep.
+TEST_CASE("bg jobs: a stop ends the watchers' waits at once") {
+    maya::thread_root([](const maya::unlocked& cap) {
+        using namespace std::chrono_literals;
+        std::stop_source quit;
+        std::jthread stopper([&quit] {
+            std::this_thread::sleep_for(20ms);
+            quit.request_stop();
+        });
+        const auto t0 = std::chrono::steady_clock::now();
+        CHECK(bg::wait_take(cap, quit.get_token(), "test:nobody-posts-here").empty());
+        (void)bg::wait_jobs_past(cap, quit.get_token(), bg::wait_jobs_past(cap, 0, 1ms), 10s);
+        CHECK(std::chrono::steady_clock::now() - t0 < 400ms);
+    });
+}
+
+// The user's stop goes through process_stop, which forgets the job's own end
+// report on the way in. When the job turns out to have ended by itself, that
+// report is the only word the model would get, and it was lost.
+TEST_CASE("bg list: a user's stop that finds the job already ended keeps its report") {
+    maya::thread_root([](const maya::unlocked& cap) {
+        const std::string reader = "test:ended-itself";
+        const auto id = start_job(cap, "echo ready; exec sleep 30", reader);
+        // The order the race produces: the user's stop has claimed the job
+        // and forgotten its report, and only then does the job's end arrive.
+        // (Here the end is this process_stop's doing; what is under test is
+        // what happens to an end that arrives in that window when the stop
+        // then reports the job had ended by itself.)
+        REQUIRE(bg::claim_stop(cap, id));
+        tools::CallContext ctx;
+        ctx.reader = reader;
+        REQUIRE(tool::DynamicDispatch::execute(cap, "process_stop",
+                                               nlohmann::json{{"id", id}}, ctx).has_value());
+        auto j = ended(cap, id);
+        REQUIRE(j);
+        CHECK(bg::take(cap, reader).empty());   // forgotten: nothing was delivered
+        bg::settle_user_stop(cap, id, bg::UserStop::EndedItself);
+        const auto got = bg::take(cap, reader);
+        REQUIRE(got.size() == 1);               // its own end report, put back
+        CHECK(got[0].id == id);
+        CHECK_FALSE(bg::is_user_stop(bg::format_notice(got[0])));
+        j = listed(cap, id);
+        REQUIRE(j);
+        CHECK_FALSE(j->by_user);   // the user didn't stop it
+        // And when the stop did end it, that notice is the only word.
+        const auto id2 = start_job(cap, "exec sleep 30", reader);
+        CHECK(bg::stop_by_user(cap, id2));
+        (void)ended(cap, id2);
+        const auto got2 = bg::take(cap, reader);
+        REQUIRE(got2.size() == 1);
+        CHECK(bg::is_user_stop(bg::format_notice(got2[0])));
+        CHECK(bg::take(cap, reader).empty());
     });
 }
 #endif

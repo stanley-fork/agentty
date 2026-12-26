@@ -907,16 +907,16 @@ struct Proxy::Impl {
 Proxy::~Proxy() {
     // The group joins in its own destructor, which is the barrier that makes
     // the connection jobs' use of ProxyState safe. stop(cap) is the explicit
-    // path; this is the backstop for an owner that forgot.
+    // path; this is the backstop for an owner that forgot. shutdown() wakes
+    // the job's poll; the number is closed only after the join (see stop()).
+    int lfd = -1;
     if (impl_) {
-        const int lfd = impl_->st->listen_fd.exchange(-1, std::memory_order_relaxed);
-        if (lfd >= 0) {
-            ::shutdown(lfd, SHUT_RDWR);
-            ::close(lfd);
-        }
+        lfd = impl_->st->listen_fd.exchange(-1, std::memory_order_relaxed);
+        if (lfd >= 0) ::shutdown(lfd, SHUT_RDWR);
     }
     delete impl_;
     impl_ = nullptr;
+    if (lfd >= 0) ::close(lfd);
 }
 
 bool Proxy::start(int listen_fd, std::vector<std::string> allow_hosts) {
@@ -1109,14 +1109,15 @@ bool Proxy::start(int listen_fd, std::vector<std::string> allow_hosts) {
 
 void Proxy::stop(const maya::unlocked& cap) noexcept {
     if (!impl_) return;
-    // Closing the listener wakes the accept poll immediately, rather than
-    // waiting out its 300 ms tick.
+    // shutdown() wakes the accept poll immediately, rather than waiting out
+    // its 300 ms tick. The descriptor is closed only once the job is joined:
+    // the job still holds the number (in its pollfd, and for accept), and a
+    // number closed under it can be handed to another thread's socket, which
+    // this job would then poll and accept from.
     const int lfd = impl_->st->listen_fd.exchange(-1, std::memory_order_relaxed);
-    if (lfd >= 0) {
-        ::shutdown(lfd, SHUT_RDWR);
-        ::close(lfd);
-    }
+    if (lfd >= 0) ::shutdown(lfd, SHUT_RDWR);
     impl_->group.stop(cap);
+    if (lfd >= 0) ::close(lfd);
     impl_->st->live.store(false, std::memory_order_relaxed);
 }
 

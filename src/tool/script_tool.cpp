@@ -352,7 +352,9 @@ const ToolDef& def() {
             run.idle = std::chrono::seconds{timeout_s};
             run.wall = std::chrono::seconds{timeout_s};
             run.max_output_bytes = 4u * 1024u * 1024u;
-            run.stop_requested = [&ctx] { return ctx.cancelled(); };
+            // One token for the call's cancels: it wakes the run's wait.
+            const auto cancel = ctx.merged_stop();
+            run.stop = cancel->get_token();
             if (ctx.progress)
                 run.on_progress = [&ctx](std::string_view all) {
                     ctx.emit(::mcp::tools::util::to_valid_utf8(std::string{util::progress_tail(all)}));
